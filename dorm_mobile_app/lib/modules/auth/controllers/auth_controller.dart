@@ -55,6 +55,23 @@ class AuthController extends GetxController {
   final userRole = ''.obs;
   final userEmail = ''.obs;
 
+  /// Whether the gate currently renders the authenticated shell. Managed by
+  /// `RootGate`, but observable so an `Obx` can depend on it.
+  final authenticated = false.obs;
+
+  /// True when the logged-in account still uses an admin-provisioned initial
+  /// password and must change it before reaching the dashboard.
+  final mustChangePassword = false.obs;
+
+  bool get needsPasswordChange => mustChangePassword.value;
+
+  /// Called after a successful /auth/change-password with the fresh token pair.
+  void markPasswordChanged(String newAccessToken) {
+    accessToken.value = newAccessToken;
+    api.dio.options.headers['Authorization'] = 'Bearer $newAccessToken';
+    mustChangePassword.value = false;
+  }
+
   bool get isStudent => userRole.value.trim().toUpperCase() == 'STUDENT';
   bool get isAdmin => userRole.value.trim().toUpperCase() == 'ADMIN';
 
@@ -103,11 +120,16 @@ class AuthController extends GetxController {
       userRole.value = resolvedRole;
       api.dio.options.headers['Authorization'] = 'Bearer $token';
 
+      final rawMustChange = data is Map
+          ? (data['mustChangePassword'] ??
+                (data['user'] is Map
+                    ? (data['user'] as Map)['mustChangePassword']
+                    : null))
+          : null;
+      mustChangePassword.value = rawMustChange == true;
+
       if (!Get.isRegistered<AuthSessionService>()) {
-        Get.put<AuthSessionService>(
-          AuthSessionService(),
-          permanent: true,
-        );
+        Get.put<AuthSessionService>(AuthSessionService(), permanent: true);
       }
 
       Get.find<AuthSessionService>().setSession(
@@ -118,10 +140,15 @@ class AuthController extends GetxController {
       // Persist the token in the platform's secure keystore.
       try {
         if (!Get.isRegistered<SecureStorageService>()) {
-          Get.put<SecureStorageService>(SecureStorageService(), permanent: true);
+          Get.put<SecureStorageService>(
+            SecureStorageService(),
+            permanent: true,
+          );
         }
-        await Get.find<SecureStorageService>()
-            .saveSession(token: token, role: resolvedRole);
+        await Get.find<SecureStorageService>().saveSession(
+          token: token,
+          role: resolvedRole,
+        );
       } catch (_) {}
 
       if (data is Map && data['user'] is Map) {
@@ -147,9 +174,11 @@ class AuthController extends GetxController {
   }
 
   Future<void> logout() async {
+    authenticated.value = false;
     accessToken.value = null;
     userRole.value = '';
     userEmail.value = '';
+    mustChangePassword.value = false;
     api.dio.options.headers.remove('Authorization');
     // Clear secure tokens and all locally cached data (security policy).
     try {
@@ -178,9 +207,101 @@ class AuthController extends GetxController {
       accessToken.value = token;
       userRole.value = role;
       api.dio.options.headers['Authorization'] = 'Bearer $token';
+      // Restored sessions must verify whether a password change is still due.
+      try {
+        final res = await api.dio.get('/auth/me');
+        final data = res.data;
+        if (data is Map) {
+          mustChangePassword.value = data['mustChangePassword'] == true;
+          if (data['email'] != null) userEmail.value = data['email'].toString();
+        }
+      } catch (_) {}
       return true;
     } catch (_) {
       return false;
     }
+  }
+
+  // -----------------------------------------------------------------------
+  // Student account activation (email OTP → set own password → login)
+  // -----------------------------------------------------------------------
+
+  final activationMessage = RxnString();
+  final activationError = RxnString();
+  final activationLoading = false.obs;
+  final activationAttemptsRemaining = RxnInt();
+
+  /// Requests (or resends) an account activation code for the given email or
+  /// Student ID. The backend returns a generic message.
+  Future<bool> requestActivation(String identifier) async {
+    activationLoading.value = true;
+    activationError.value = null;
+    activationMessage.value = null;
+    try {
+      final res = await api.dio.post(
+        '/auth/request-activation',
+        data: {'identifier': identifier.trim()},
+      );
+      final data = res.data;
+      activationMessage.value = data is Map && data['message'] != null
+          ? data['message'].toString()
+          : 'If the account needs activation, a code has been sent.';
+      return true;
+    } on DioException catch (e) {
+      activationError.value = _extractMessage(e, 'Unable to send activation code');
+      return false;
+    } catch (e) {
+      activationError.value = e.toString();
+      return false;
+    } finally {
+      activationLoading.value = false;
+    }
+  }
+
+  /// Verifies the activation OTP and sets the student's permanent password.
+  Future<bool> activateAccount({
+    required String identifier,
+    required String otp,
+    required String password,
+    required String confirmPassword,
+  }) async {
+    activationLoading.value = true;
+    activationError.value = null;
+    activationAttemptsRemaining.value = null;
+    try {
+      await api.dio.post(
+        '/auth/activate-account',
+        data: {
+          'identifier': identifier.trim(),
+          'otp': otp.trim(),
+          'password': password,
+          'confirmPassword': confirmPassword,
+        },
+      );
+      return true;
+    } on DioException catch (e) {
+      final body = e.response?.data;
+      if (body is Map && body['attemptsRemaining'] is num) {
+        activationAttemptsRemaining.value =
+            (body['attemptsRemaining'] as num).toInt();
+      }
+      activationError.value = _extractMessage(e, 'Activation failed');
+      return false;
+    } catch (e) {
+      activationError.value = e.toString();
+      return false;
+    } finally {
+      activationLoading.value = false;
+    }
+  }
+
+  String _extractMessage(DioException e, String fallback) {
+    final body = e.response?.data;
+    if (body is Map && body['message'] != null) {
+      final msg = body['message'];
+      if (msg is String) return msg;
+      if (msg is List && msg.isNotEmpty) return msg.join(', ');
+    }
+    return e.message ?? fallback;
   }
 }

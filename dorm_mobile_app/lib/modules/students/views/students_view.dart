@@ -13,55 +13,101 @@ class StudentsView extends StatelessWidget {
     final nameCtrl = TextEditingController();
     final deptCtrl = TextEditingController(text: 'Computer Science');
     final yearCtrl = TextEditingController(text: '1');
-    final roomCtrl = TextEditingController();
+    final emailCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    var gender = 'MALE';
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add Student'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: idCtrl,
-                decoration: const InputDecoration(labelText: 'Student ID'),
-              ),
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(labelText: 'Full Name'),
-              ),
-              TextField(
-                controller: deptCtrl,
-                decoration: const InputDecoration(labelText: 'Department'),
-              ),
-              TextField(
-                controller: yearCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Year of Study'),
-              ),
-              TextField(
-                controller: roomCtrl,
-                decoration: const InputDecoration(labelText: 'Room (Optional)'),
-              ),
-            ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Add Student'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: idCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Student ID *',
+                  ),
+                ),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Full Name *',
+                  ),
+                ),
+                TextField(
+                  controller: emailCtrl,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(
+                    labelText: 'University Email *',
+                    helperText: 'Used for the student login account',
+                  ),
+                ),
+                TextField(
+                  controller: phoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(labelText: 'Phone'),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: gender,
+                  decoration: const InputDecoration(labelText: 'Gender'),
+                  items: const [
+                    DropdownMenuItem(value: 'MALE', child: Text('Male')),
+                    DropdownMenuItem(value: 'FEMALE', child: Text('Female')),
+                  ],
+                  onChanged: (v) => setDialogState(() => gender = v ?? 'MALE'),
+                ),
+                TextField(
+                  controller: deptCtrl,
+                  decoration: const InputDecoration(labelText: 'Department *'),
+                ),
+                TextField(
+                  controller: yearCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Year of Study *',
+                  ),
+                ),
+              ],
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Save'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Save'),
-          ),
-        ],
       ),
     );
 
     if (confirmed != true) return;
-    if (idCtrl.text.trim().isEmpty || nameCtrl.text.trim().isEmpty) return;
+    if (idCtrl.text.trim().isEmpty || nameCtrl.text.trim().isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Student ID and Full Name are required')),
+        );
+      }
+      return;
+    }
+    if (emailCtrl.text.trim().isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('University email is required to create the account'),
+          ),
+        );
+      }
+      return;
+    }
 
     final year = int.tryParse(yearCtrl.text.trim()) ?? 1;
     final ok = await controller.createStudent(
@@ -69,7 +115,9 @@ class StudentsView extends StatelessWidget {
       fullName: nameCtrl.text,
       department: deptCtrl.text,
       yearOfStudy: year,
-      currentRoom: roomCtrl.text,
+      email: emailCtrl.text,
+      phone: phoneCtrl.text,
+      gender: gender,
     );
 
     if (!context.mounted) return;
@@ -77,8 +125,8 @@ class StudentsView extends StatelessWidget {
       SnackBar(
         content: Text(
           ok
-              ? 'Student created & cached'
-              : (controller.error.value ?? 'Cached locally'),
+              ? 'Student created and login account provisioned'
+              : (controller.error.value ?? 'Could not create student'),
         ),
       ),
     );

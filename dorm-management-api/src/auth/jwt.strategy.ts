@@ -2,6 +2,7 @@ import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
+import { createHash } from 'crypto';
 import { DB_CLIENT } from '../prisma/prisma.module.js';
 import { runSql } from '../prisma/db-queries.js';
 import { UserRole } from './roles.decorator.js';
@@ -10,14 +11,23 @@ export interface JwtPayload {
   sub: string;
   email: string;
   role: UserRole;
+  /** Password-generation fingerprint: changes whenever the password changes. */
+  pv?: string;
 }
 
 const ALLOWED_ROLES = new Set<string>([
   'ADMIN',
+  'DIRECTOR',
   'SUPERVISOR',
   'PROCTOR',
+  'ATTENDANCE_OFFICER',
   'STUDENT',
 ]);
+
+/** Short, non-reversible fingerprint of the stored password hash. */
+export function passwordVersion(passwordHash: string): string {
+  return createHash('sha256').update(passwordHash).digest('hex').slice(0, 16);
+}
 
 function requiredJwtSecret(config: ConfigService): string {
   const secret = config.get<string>('JWT_SECRET');
@@ -55,7 +65,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     }
 
     const rows = await runSql(
-      `SELECT u.id, u.email, u.is_active, r.name AS role
+      `SELECT u.id, u.email, u.is_active, u.password_hash, r.name AS role
        FROM users u
        JOIN roles r ON r.id = u.role_id
        WHERE u.id = $1
@@ -74,6 +84,13 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       currentRole !== payload.role ||
       String(user['email']) !== payload.email
     ) {
+      throw new UnauthorizedException('Access token is no longer valid');
+    }
+
+    // Password-change session invalidation: tokens minted before the last
+    // password change (reset or change-password) are rejected.
+    const currentVersion = passwordVersion(String(user['password_hash'] ?? ''));
+    if (typeof payload.pv !== 'string' || payload.pv !== currentVersion) {
       throw new UnauthorizedException('Access token is no longer valid');
     }
 

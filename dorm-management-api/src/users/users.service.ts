@@ -14,7 +14,14 @@ import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { UserRoleDto } from './dto/user-role.dto.js';
 import { UserStatusDto } from './dto/user-status.dto.js';
 
-const ALLOWED_ROLE_NAMES = ['ADMIN', 'SUPERVISOR', 'PROCTOR', 'STUDENT'];
+const ALLOWED_ROLE_NAMES = [
+  'ADMIN',
+  'DIRECTOR',
+  'SUPERVISOR',
+  'PROCTOR',
+  'ATTENDANCE_OFFICER',
+  'STUDENT',
+];
 
 export interface UserListItem {
   id: string;

@@ -3,6 +3,9 @@ import { ConfigModule } from '@nestjs/config';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { PrismaModule } from './prisma/prisma.module.js';
+import { APP_GUARD } from '@nestjs/core';
+import { JwtModule } from '@nestjs/jwt';
+import { MustChangePasswordGuard } from './auth/must-change-password.guard.js';
 import { AuthModule } from './auth/auth.module.js';
 import { DepartmentsModule } from './departments/departments.module.js';
 import { UsersModule } from './users/users.module.js';
@@ -18,10 +21,12 @@ import { ComplaintsModule } from './complaints/complaints.module.js';
 import { ReportsModule } from './reports/reports.module.js';
 import { SettingsModule } from './settings/settings.module.js';
 import { SyncModule } from './sync/sync.module.js';
+import { DashboardModule } from './dashboard/dashboard.module.js';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    JwtModule.register({}),
     PrismaModule,
     AuthModule,
     UsersModule,
@@ -38,8 +43,12 @@ import { SyncModule } from './sync/sync.module.js';
     ReportsModule,
     SettingsModule,
     SyncModule,
+    DashboardModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    { provide: APP_GUARD, useClass: MustChangePasswordGuard },
+  ],
 })
 export class AppModule {}

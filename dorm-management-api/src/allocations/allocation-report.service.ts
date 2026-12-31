@@ -1,8 +1,8 @@
-import { Injectable } from '@nestjs/common';
-import * as ExcelJS from 'exceljs';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { stringify } from 'csv-stringify/sync';
 import { runSql } from '../prisma/db-queries.js';
 import {
+  ExcelJS,
   parseCsvFile,
   buildXlsxBuffer,
 } from '../import-export/import-export.service.js';
@@ -213,6 +213,14 @@ export class AllocationReportService {
   }
 
   private async loadBatchForReport(batchId: string) {
+    if (
+      !batchId ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        batchId,
+      )
+    ) {
+      throw new BadRequestException('batchId must be a valid UUID');
+    }
     const found = await runSql(
       `SELECT batch_id, status, source_file_name, summary, payload, created_at, confirmed_at
        FROM allocation_batches WHERE batch_id = $1 LIMIT 1`,
@@ -225,7 +233,7 @@ export class AllocationReportService {
            AND entity_id = $1 ORDER BY created_at DESC LIMIT 1`,
         [batchId],
       );
-      if (!legacy[0]) throw new Error('Batch not found');
+      if (!legacy[0]) throw new NotFoundException('Batch not found');
       const meta = JSON.parse(String(legacy[0]['metadata'] ?? '{}'));
       return {
         batchId,
@@ -612,7 +620,7 @@ export class AllocationReportService {
       };
     }
 
-    throw new Error(`Unsupported report type: ${type}`);
+    throw new BadRequestException(`Unsupported report type: ${type}`);
   }
 
   async renderXlsx(

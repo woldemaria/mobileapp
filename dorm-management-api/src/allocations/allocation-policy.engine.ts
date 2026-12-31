@@ -4,6 +4,7 @@ import { runSql } from '../prisma/db-queries.js';
 import {
   AllocationPolicyRules,
   AllocationPlanEntry,
+  AllocationPurposeRule,
   BedCandidate,
   DEFAULT_ALLOCATION_POLICY,
   POLICY_SETTING_KEY,
@@ -74,6 +75,43 @@ export function mergePolicy(input: unknown): AllocationPolicyRules {
       merged.priorities = stripPolicy(DEFAULT_ALLOCATION_POLICY).priorities;
     }
   }
+  if (Array.isArray(raw['allocationPurposes'])) {
+    const purposes = raw['allocationPurposes']
+      .filter((p): p is Record<string, unknown> =>
+        Boolean(p && typeof p === 'object'),
+      )
+      .map((p) => {
+        const returning = String(p['returningStudent'] ?? 'ANY').toUpperCase();
+        return {
+          key: String(p['key'] ?? '').trim().toUpperCase(),
+          label: String(p['label'] ?? p['key'] ?? ''),
+          enabled: p['enabled'] !== false,
+          returningStudent: (returning === 'ONLY' || returning === 'NEVER'
+            ? returning
+            : 'ANY') as 'ANY' | 'ONLY' | 'NEVER',
+          minYearOfStudy:
+            p['minYearOfStudy'] == null || p['minYearOfStudy'] === ''
+              ? null
+              : Number(p['minYearOfStudy']),
+          maxYearOfStudy:
+            p['maxYearOfStudy'] == null || p['maxYearOfStudy'] === ''
+              ? null
+              : Number(p['maxYearOfStudy']),
+          requiresSpecialAccommodation:
+            p['requiresSpecialAccommodation'] === true,
+          requiresAccessibility: p['requiresAccessibility'] === true,
+          description: p['description'] ? String(p['description']) : undefined,
+        };
+      })
+      .filter((p) => p.key.length > 0);
+    if (purposes.length > 0) merged.allocationPurposes = purposes;
+  }
+  if (
+    typeof raw['defaultPurpose'] === 'string' &&
+    raw['defaultPurpose'].trim()
+  ) {
+    merged.defaultPurpose = raw['defaultPurpose'].trim().toUpperCase();
+  }
   return merged;
 }
 
@@ -113,6 +151,25 @@ function validatePolicy(policy: AllocationPolicyRules): void {
         `Priority '${p.key}' must have a non-negative weight`,
       );
     }
+  }
+  for (const purpose of policy.allocationPurposes) {
+    if (
+      purpose.minYearOfStudy != null &&
+      purpose.maxYearOfStudy != null &&
+      purpose.minYearOfStudy > purpose.maxYearOfStudy
+    ) {
+      throw new BadRequestException(
+        `Purpose '${purpose.key}': minYearOfStudy cannot exceed maxYearOfStudy`,
+      );
+    }
+  }
+  if (
+    policy.allocationPurposes.length > 0 &&
+    !policy.allocationPurposes.some((p) => p.key === policy.defaultPurpose)
+  ) {
+    throw new BadRequestException(
+      `defaultPurpose '${policy.defaultPurpose}' is not a configured purpose`,
+    );
   }
 }
 
@@ -355,6 +412,72 @@ export interface EngineInput {
   academicYear?: AcademicYearInfo | null;
   /** Beds already held by other students (excluding 'AVAILABLE' status). */
   reservedBedIds?: Set<string>;
+  /** Allocation purpose key; when set, eligibility is scoped to it. */
+  purpose?: AllocationPurposeRule | null;
+}
+
+/**
+ * Returns whether a student satisfies the purpose's category rules
+ * (returning/new, year of study, special accommodation, accessibility).
+ * The `eligible_for_allocation` flag is checked separately by the engine.
+ */
+export function isStudentEligibleForPurpose(
+  student: StudentCandidate,
+  purpose: AllocationPurposeRule | null | undefined,
+): { ok: boolean; reason: string | null } {
+  if (!purpose) return { ok: true, reason: null };
+  if (!purpose.enabled) {
+    return {
+      ok: false,
+      reason: `Allocation purpose '${purpose.label}' is disabled`,
+    };
+  }
+  if (purpose.returningStudent === 'ONLY' && !student.isReturningStudent) {
+    return {
+      ok: false,
+      reason: `Purpose '${purpose.label}' is for returning students only`,
+    };
+  }
+  if (purpose.returningStudent === 'NEVER' && student.isReturningStudent) {
+    return {
+      ok: false,
+      reason: `Purpose '${purpose.label}' is for new (non-returning) students only`,
+    };
+  }
+  if (
+    purpose.minYearOfStudy != null &&
+    student.yearOfStudy < purpose.minYearOfStudy
+  ) {
+    return {
+      ok: false,
+      reason: `Purpose '${purpose.label}' requires year of study >= ${purpose.minYearOfStudy}`,
+    };
+  }
+  if (
+    purpose.maxYearOfStudy != null &&
+    student.yearOfStudy > purpose.maxYearOfStudy
+  ) {
+    return {
+      ok: false,
+      reason: `Purpose '${purpose.label}' requires year of study <= ${purpose.maxYearOfStudy}`,
+    };
+  }
+  if (
+    purpose.requiresSpecialAccommodation &&
+    !(student.specialAccommodation && student.specialAccommodation.trim())
+  ) {
+    return {
+      ok: false,
+      reason: `Purpose '${purpose.label}' requires a special accommodation need`,
+    };
+  }
+  if (purpose.requiresAccessibility && !student.accessibilityRequired) {
+    return {
+      ok: false,
+      reason: `Purpose '${purpose.label}' requires an accessibility need`,
+    };
+  }
+  return { ok: true, reason: null };
 }
 
 export interface EngineResult {
@@ -577,6 +700,17 @@ export function runAllocationEngine(input: EngineInput): EngineResult {
         code: 'INELIGIBLE',
         message:
           student.eligibilityReason ?? 'Student is not eligible for allocation',
+      };
+      entries.push(baseEntry);
+      continue;
+    }
+
+    const purposeCheck = isStudentEligibleForPurpose(student, input.purpose);
+    if (!purposeCheck.ok) {
+      baseEntry.decision = 'INELIGIBLE';
+      baseEntry.reason = {
+        code: 'PURPOSE_MISMATCH',
+        message: purposeCheck.reason ?? 'Student does not match the allocation purpose',
       };
       entries.push(baseEntry);
       continue;

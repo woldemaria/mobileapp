@@ -8,7 +8,8 @@ import 'modules/audit/views/audit_logs_view.dart';
 
 import 'package:get/get.dart';
 
-import 'core/theme/app_theme.dart';
+import 'core/theme/theme_controller.dart';
+import 'core/auth/role_permissions.dart';
 import 'core/storage/database_initializer.dart';
 
 import 'core/network/api_client.dart';
@@ -26,12 +27,14 @@ import 'modules/attendance/lifecycle/attendance_dashboard_view.dart';
 import 'modules/audit/controllers/audit_logs_controller.dart';
 import 'modules/auth/controllers/auth_controller.dart';
 import 'modules/auth/views/login_view.dart';
-import 'modules/buildings/controllers/buildings_controller.dart';
-import 'modules/buildings/views/buildings_view.dart';
+import 'modules/auth/views/must_change_password_view.dart';
+
 import 'modules/clearance/clearance_page.dart';
 import 'modules/complaints/controllers/complaints_controller.dart';
 import 'modules/complaints/views/complaints_view.dart';
 import 'modules/dashboard/controllers/admin_dashboard_controller.dart';
+import 'modules/dashboard/controllers/role_dashboard_controller.dart';
+import 'modules/dashboard/views/role_dashboard_view.dart';
 import 'modules/dashboard/views/admin_dashboard_view.dart';
 import 'modules/dashboard/views/student_dashboard_view.dart';
 import 'modules/departments/controllers/departments_controller.dart';
@@ -42,8 +45,7 @@ import 'modules/maintenance/controllers/maintenance_controller.dart';
 import 'modules/maintenance/views/maintenance_view.dart';
 import 'modules/reports/controllers/reports_controller.dart';
 import 'modules/reports/views/reports_view.dart';
-import 'modules/rooms/controllers/rooms_controller.dart';
-import 'modules/rooms/views/rooms_view.dart';
+
 import 'modules/users/controllers/users_controller.dart';
 import 'modules/users/services/users_service.dart';
 import 'modules/users/views/users_view.dart';
@@ -65,6 +67,7 @@ import 'services/secure_storage_service.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   initializeDatabaseFactory();
+  Get.put(ThemeController(), permanent: true);
   runApp(const DormApp());
 }
 
@@ -73,12 +76,24 @@ class DormApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GetMaterialApp(
-      title: 'University Dormitory System',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
-      home: const RootGate(),
+    // Ensure the theme controller exists even when DormApp is mounted outside
+    // main() (e.g. widget tests). In production main() registers it first.
+    final themeController = Get.isRegistered<ThemeController>()
+        ? Get.find<ThemeController>()
+        : Get.put(ThemeController(), permanent: true);
+    return Obx(
+      () => GetMaterialApp(
+        title: 'University Dormitory System',
+        debugShowCheckedModeBanner: false,
+        theme: themeController.lightTheme,
+        darkTheme: themeController.darkTheme,
+        themeMode: themeController.mode.value,
+        initialRoute: '/',
+        getPages: [
+          GetPage(name: '/', page: () => const RootGate()),
+          GetPage(name: '/login', page: () => const RootGate()),
+        ],
+      ),
     );
   }
 }
@@ -96,59 +111,86 @@ class _RootGateState extends State<RootGate> {
   late final AuthController _authController;
   late final ConnectivityService _connectivity;
   late final SyncService _syncService;
-  bool _authenticated = false;
 
   @override
   void initState() {
     super.initState();
-    _apiClient = ApiClient();
-    _localDb = LocalDb();
-    _connectivity = Get.put(ConnectivityService(), permanent: true);
-    _syncService = Get.put(
-      SyncService(
-        api: _apiClient,
-        localDb: _localDb,
-        connectivity: _connectivity,
-      ),
-      permanent: true,
-    );
-    Get.put(OfflineRepository(_localDb), permanent: true);
-    Get.put(SecureStorageService(), permanent: true);
-    _authController = Get.put(AuthController(api: _apiClient));
+    // Re-mounting the gate (e.g. after Get.offAllNamed('/login')) must reuse
+    // the already-registered singleton dependencies instead of re-putting them.
+    _apiClient = Get.isRegistered<ApiClient>()
+        ? Get.find<ApiClient>()
+        : Get.put(ApiClient(), permanent: true);
+    _localDb = Get.isRegistered<LocalDb>()
+        ? Get.find<LocalDb>()
+        : Get.put(LocalDb(), permanent: true);
+    _connectivity = Get.isRegistered<ConnectivityService>()
+        ? Get.find<ConnectivityService>()
+        : Get.put(ConnectivityService(), permanent: true);
+    _syncService = Get.isRegistered<SyncService>()
+        ? Get.find<SyncService>()
+        : Get.put(
+            SyncService(
+              api: _apiClient,
+              localDb: _localDb,
+              connectivity: _connectivity,
+            ),
+            permanent: true,
+          );
+    if (!Get.isRegistered<OfflineRepository>()) {
+      Get.put(OfflineRepository(_localDb), permanent: true);
+    }
+    if (!Get.isRegistered<SecureStorageService>()) {
+      Get.put(SecureStorageService(), permanent: true);
+    }
+    _authController = Get.isRegistered<AuthController>()
+        ? Get.find<AuthController>()
+        : Get.put(AuthController(api: _apiClient));
     _restoreSession();
   }
 
   Future<void> _restoreSession() async {
     final restored = await _authController.restoreSession();
     if (restored && mounted) {
-      setState(() => _authenticated = true);
+      _authController.authenticated.value = true;
       _syncService.syncAll(reason: 'app-open');
     }
   }
 
   Future<void> _handleLogout() async {
     await _authController.logout();
-    if (mounted) setState(() => _authenticated = false);
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!_authenticated) {
-      return LoginView(
-        authController: _authController,
-        onSuccess: () {
-          setState(() => _authenticated = true);
-          _syncService.syncAll(reason: 'login');
-        },
-      );
-    }
+    return Obx(() {
+      if (!_authController.authenticated.value) {
+        return LoginView(
+          authController: _authController,
+          onSuccess: () {
+            _authController.authenticated.value = true;
+            _syncService.syncAll(reason: 'login');
+          },
+        );
+      }
 
-    return MainShell(
-      apiClient: _apiClient,
-      localDb: _localDb,
-      authController: _authController,
-      onLogout: _handleLogout,
-    );
+      // Mandatory first-login password change: block dashboard access until
+      // the admin-provisioned initial password has been replaced.
+      final email = _authController.userEmail.value;
+      if (_authController.mustChangePassword.value &&
+          email.trim().isNotEmpty) {
+        return MustChangePasswordView(
+          authController: _authController,
+          email: email,
+        );
+      }
+
+      return MainShell(
+        apiClient: _apiClient,
+        localDb: _localDb,
+        authController: _authController,
+        onLogout: _handleLogout,
+      );
+    });
   }
 }
 
@@ -175,11 +217,10 @@ class _MainShellState extends State<MainShell> {
 
   late final AllocationController _allocationController;
   late final AdminDashboardController _dashboardController;
-  late final AuditLogsController _auditController;
+  late final RoleDashboardController _roleDashboard;
+  AuditLogsController? _auditController;
   late final StudentsController _studentsController;
   late final DepartmentsController _departmentsController;
-  late final BuildingsController _buildingsController;
-  late final RoomsController _roomsController;
   late final AccommodationsController _accommodationsController;
   late final AttendanceLifecycleController _attendanceLifecycleController;
   late final LeavesController _leavesController;
@@ -192,63 +233,102 @@ class _MainShellState extends State<MainShell> {
   late final ProctorStudentsController _proctorStudentsController;
   NotificationsController? _notificationsController;
 
+  String get _role => widget.authController.userRole.value.trim().toUpperCase();
+
   @override
   void initState() {
     super.initState();
 
-    final role = widget.authController.userRole.value.trim().toUpperCase();
-    if (role == 'PROCTOR') {
+    final role = _role;
+    if (RolePermissions.usesProctorShell(role)) {
       _proctorStudentsController = Get.put(
         ProctorStudentsController(api: widget.apiClient),
       );
-      return;
     }
 
-    _allocationController = Get.put(AllocationController(api: widget.apiClient));
-    Get.put(
-      AllocationManagementController(api: widget.apiClient),
+    // Role-scoped dashboard metrics for every role. ADMIN also has its own
+    // rich operational dashboard on top of these.
+    _roleDashboard = Get.put(
+      RoleDashboardController(api: widget.apiClient, role: role),
       permanent: true,
     );
-    _dashboardController = Get.put(
-      AdminDashboardController(
-        api: widget.apiClient,
-        allocationController: _allocationController,
-      ),
-    );
-    _auditController = Get.put(AuditLogsController(api: widget.apiClient));
-    _studentsController = Get.put(
-      StudentsController(api: widget.apiClient, localDb: widget.localDb),
-    );
-    _departmentsController = Get.put(
-      DepartmentsController(api: widget.apiClient),
-    );
-    _buildingsController = Get.put(BuildingsController(api: widget.apiClient));
-    _roomsController = Get.put(RoomsController(api: widget.apiClient));
-    _accommodationsController = Get.put(
-      AccommodationsController(api: widget.apiClient),
+
+    // Shared controllers needed by the role-aware module grid / navigation.
+    _settingsController = Get.put(SettingsController(api: widget.apiClient));
+    _notificationsController = Get.put(
+      NotificationsController(api: widget.apiClient),
     );
     _attendanceLifecycleController = Get.put(
       AttendanceLifecycleController(api: widget.apiClient),
       permanent: true,
     );
-    _leavesController = Get.put(LeavesController(api: widget.apiClient));
-    _maintenanceController = Get.put(
-      MaintenanceController(api: widget.apiClient),
-    );
-    _announcementsController = Get.put(
-      AnnouncementsController(api: widget.apiClient),
-    );
-    _complaintsController = Get.put(
-      ComplaintsController(api: widget.apiClient),
-    );
-    _reportsController = Get.put(ReportsController(api: widget.apiClient));
-    _settingsController = Get.put(SettingsController(api: widget.apiClient));
-    _usersController = Get.put(
-      UsersController(usersService: UsersService(api: widget.apiClient)),
-    );
-    _notificationsController = Get.put(
-      NotificationsController(api: widget.apiClient),
-    );
+
+    // Everything else is only initialized for roles permitted to use it, so a
+    // restricted role never triggers unauthorized API calls on startup.
+    if (RolePermissions.canAccess(role, 'allocation') || role == 'STUDENT') {
+      _allocationController = Get.put(
+        AllocationController(api: widget.apiClient),
+      );
+      Get.put(
+        AllocationManagementController(api: widget.apiClient),
+        permanent: true,
+      );
+    }
+    if (role == 'ADMIN' || role == 'STUDENT') {
+      _dashboardController = Get.put(
+        AdminDashboardController(
+          api: widget.apiClient,
+          allocationController:_allocationController,
+        ),
+      );
+    }
+    if (RolePermissions.canAccess(role, 'audit')) {
+      _auditController = Get.put(AuditLogsController(api: widget.apiClient));
+    }
+    if (RolePermissions.canAccess(role, 'students') &&
+        !RolePermissions.usesProctorShell(role)) {
+      _studentsController = Get.put(
+        StudentsController(api: widget.apiClient, localDb: widget.localDb),
+      );
+    }
+    if (RolePermissions.canAccess(role, 'departments')) {
+      _departmentsController = Get.put(
+        DepartmentsController(api: widget.apiClient),
+      );
+    }
+    if (RolePermissions.canAccess(role, 'buildings') ||
+        RolePermissions.canAccess(role, 'rooms') ||
+        RolePermissions.canAccess(role, 'maintenance')) {
+      _accommodationsController = Get.put(
+        AccommodationsController(api: widget.apiClient),
+      );
+    }
+    if (RolePermissions.canAccess(role, 'leaves')) {
+      _leavesController = Get.put(LeavesController(api: widget.apiClient));
+    }
+    if (RolePermissions.canAccess(role, 'maintenance')) {
+      _maintenanceController = Get.put(
+        MaintenanceController(api: widget.apiClient),
+      );
+    }
+    if (RolePermissions.canAccess(role, 'announcements')) {
+      _announcementsController = Get.put(
+        AnnouncementsController(api: widget.apiClient),
+      );
+    }
+    if (RolePermissions.canAccess(role, 'complaints')) {
+      _complaintsController = Get.put(
+        ComplaintsController(api: widget.apiClient),
+      );
+    }
+    if (RolePermissions.canAccess(role, 'reports')) {
+      _reportsController = Get.put(ReportsController(api: widget.apiClient));
+    }
+    if (RolePermissions.canAccess(role, 'users')) {
+      _usersController = Get.put(
+        UsersController(usersService: UsersService(api: widget.apiClient)),
+      );
+    }
   }
 
   void _openPage(Widget page) {
@@ -257,6 +337,18 @@ class _MainShellState extends State<MainShell> {
 
   // Centralized navigation for all application modules.
   void _openModule(String key) {
+    // Guard: only open modules the current role is permitted to use (UI-level;
+    // the backend enforces the same RBAC on every request).
+    if (key != 'dashboard' && !RolePermissions.canAccess(_role, key)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Your role (${RolePermissions.label(_role)}) cannot access this module',
+          ),
+        ),
+      );
+      return;
+    }
     switch (key) {
       case 'dashboard':
         setState(() => _currentIndex = 0);
@@ -271,7 +363,10 @@ class _MainShellState extends State<MainShell> {
         setState(() => _currentIndex = 3);
         break;
       case 'audit':
-        _openPage(AuditLogsView(controller: _auditController));
+        if (_auditController != null) {
+          _auditController!.fetchLogs();
+          _openPage(AuditLogsView(controller: _auditController!));
+        }
         break;
       case 'students':
         _openPage(StudentsView(controller: _studentsController));
@@ -330,20 +425,74 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
+  /// Refresh whichever dashboard is currently shown for the signed-in role.
+  void _refreshDashboardForRole() {
+    if (_role == 'ADMIN') {
+      _dashboardController.refreshSummary();
+    } else if (_role == 'STUDENT') {
+      // Student dashboard has no summary controller; nothing to refresh.
+    } else if (!RolePermissions.usesProctorShell(_role)) {
+      _roleDashboard.load();
+    }
+  }
+
+  /// Drawer entries allowed for a role: (title, icon, route).
+  /// route is either `tab:<moduleKey>` for bottom-nav tabs or
+  /// `module:<moduleKey>` for pushed pages.
+  List<(String, IconData, String)> _drawerEntriesFor(String role) {
+    final tabKeys = RolePermissions.bottomTabsFor(role);
+    final entries = <(String, IconData, String)>[
+      (
+        '${RolePermissions.label(role)} Dashboard',
+        Icons.dashboard,
+        'tab:dashboard',
+      ),
+    ];
+    const moduleMeta = <String, (String, IconData)>{
+      'students': ('Student Management', Icons.people),
+      'departments': ('Department Management', Icons.account_tree),
+      'buildings': ('Dormitory Buildings', Icons.apartment),
+      'rooms': ('Room & Bed Management', Icons.meeting_room),
+      'allocation': ('Room Allocation', Icons.bed),
+      'attendance': ('Attendance', Icons.how_to_reg),
+      'leaves': ('Leave Requests', Icons.event_busy),
+      'clearance': ('Clearance', Icons.fact_check),
+      'maintenance': ('Maintenance', Icons.build),
+      'announcements': ('Announcements', Icons.campaign),
+      'complaints': ('Complaints', Icons.report_problem),
+      'reports': ('Reports', Icons.assessment),
+      'users': ('User Management', Icons.people_alt),
+      'audit': ('Audit Logs', Icons.history),
+      'notifications': ('Notifications', Icons.notifications_active_outlined),
+      'settings': ('Settings', Icons.settings),
+    };
+    for (final key in moduleMeta.keys) {
+      if (!RolePermissions.canAccess(role, key)) continue;
+      final meta = moduleMeta[key]!;
+      // Bottom-tab modules are opened as tabs from the drawer to stay in shell.
+      final isTab = tabKeys.contains(key);
+      entries.add(
+        (meta.$1, meta.$2, isTab ? 'tab:$key' : 'module:$key'),
+      );
+    }
+    return entries;
+  }
+
   @override
   Widget build(BuildContext context) {
     final role = widget.authController.userRole.value.trim().toUpperCase();
-    if (role == 'PROCTOR') {
-      return ProctorStudentsView(
-        controller: _proctorStudentsController,
-        onLogout: widget.onLogout,
-      );
-    }
+    // PROCTOR uses the same role-aware shell (dashboard + assigned students +
+    // allocation + settings) with a role-scoped dashboard.
 
-    final isStudent =
-        widget.authController.userRole.value.trim().toUpperCase() == 'STUDENT';
-    final maxIndex = isStudent ? 1 : 3;
-    final safeIndex = _currentIndex.clamp(0, maxIndex);
+    // Role-aware bottom navigation tabs (module keys per role).
+    final tabKeys = RolePermissions.bottomTabsFor(role);
+    // Build the pages aligned with the visible tabs so indices stay valid.
+    final settingsPage = SettingsView(
+      controller: _settingsController,
+      authController: widget.authController,
+      auditController: _auditController,
+      onLogout: widget.onLogout,
+    );
     final pages = <Widget>[
       Obx(() {
         final role = widget.authController.userRole.value.trim().toUpperCase();
@@ -363,29 +512,91 @@ class _MainShellState extends State<MainShell> {
             ),
             onOpenMyRoom: () =>
                 _openPage(MyRoomAllocationView(apiClient: widget.apiClient)),
+            dashboardController: _roleDashboard,
           );
         }
-        return Obx(
-          () => AdminDashboardView(
-            controller: _dashboardController,
-            apiClient: widget.apiClient,
-            adminEmail: widget.authController.userEmail.value,
-            avatarUrl: widget.authController.avatarUrl.value,
-            onOpenTab: (tabIndex) => setState(() => _currentIndex = tabIndex),
-            onOpenModule: _openModule,
-            onLogout: widget.onLogout,
-          ),
+        // ADMIN gets the rich operational dashboard; other management/duty
+        // roles (DIRECTOR, SUPERVISOR, ATTENDANCE_OFFICER) get the role-scoped
+        // dashboard backed by GET /dashboard/role.
+        if (role == 'ADMIN') {
+          return Obx(
+            () => AdminDashboardView(
+              controller: _dashboardController,
+              apiClient: widget.apiClient,
+              adminEmail: widget.authController.userEmail.value,
+              avatarUrl: widget.authController.avatarUrl.value,
+              onOpenTab: (tabIndex) => setState(() => _currentIndex = tabIndex),
+              onOpenModule: _openModule,
+              onLogout: widget.onLogout,
+            ),
+          );
+        }
+        return RoleDashboardView(
+          controller: _roleDashboard,
+          email: widget.authController.userEmail.value,
+          avatarUrl: widget.authController.avatarUrl.value,
+          apiClient: widget.apiClient,
+          onOpenModule: _openModule,
+          onLogout: widget.onLogout,
         );
       }),
-      if (!isStudent) const AllocationView(),
-      if (!isStudent) ClearancePage(apiClient: widget.apiClient),
-      SettingsView(
-        controller: _settingsController,
-        authController: widget.authController,
-        auditController: _auditController,
-        onLogout: widget.onLogout,
-      ),
+      for (final key in tabKeys)
+        if (key == 'allocation')
+          role == 'STUDENT'
+              ? MyRoomAllocationView(apiClient: widget.apiClient)
+              : const AllocationView()
+        else if (key == 'clearance')
+          ClearancePage(apiClient: widget.apiClient)
+        else if (key == 'attendance')
+          AttendanceDashboardView(controller: _attendanceLifecycleController)
+        else if (key == 'students')
+          role == 'PROCTOR'
+              ? ProctorStudentsView(
+                  controller: _proctorStudentsController,
+                  onLogout: widget.onLogout,
+                )
+              : StudentsView(controller: _studentsController)
+        else if (key == 'settings')
+          settingsPage,
     ];
+
+    final destinations = <Widget>[
+      for (final key in tabKeys)
+        switch (key) {
+          'allocation' => const NavigationDestination(
+              icon: Icon(Icons.bed_outlined),
+              selectedIcon: Icon(Icons.bed),
+              label: 'Allocation',
+            ),
+          'clearance' => const NavigationDestination(
+              icon: Icon(Icons.fact_check_outlined),
+              selectedIcon: Icon(Icons.fact_check),
+              label: 'Clearance',
+            ),
+          'attendance' => const NavigationDestination(
+              icon: Icon(Icons.how_to_reg_outlined),
+              selectedIcon: Icon(Icons.how_to_reg),
+              label: 'Attendance',
+            ),
+          'students' => const NavigationDestination(
+              icon: Icon(Icons.people_outline),
+              selectedIcon: Icon(Icons.people),
+              label: 'Students',
+            ),
+          'settings' => const NavigationDestination(
+              icon: Icon(Icons.settings_outlined),
+              selectedIcon: Icon(Icons.settings),
+              label: 'Settings',
+            ),
+          _ => const NavigationDestination(
+              icon: Icon(Icons.dashboard_outlined),
+              selectedIcon: Icon(Icons.dashboard),
+              label: 'Dashboard',
+            ),
+        },
+    ];
+    final maxIndex = tabKeys.length - 1;
+    final safeIndex = _currentIndex.clamp(0, maxIndex);
 
     return PopScope(
       canPop: false,
@@ -394,7 +605,7 @@ class _MainShellState extends State<MainShell> {
 
         if (_currentIndex != 0) {
           setState(() => _currentIndex = 0);
-          _dashboardController.refreshSummary();
+          _refreshDashboardForRole();
           return;
         }
 
@@ -423,162 +634,65 @@ class _MainShellState extends State<MainShell> {
         }
       },
       child: Scaffold(
-        drawer: Drawer(
+drawer: Drawer(
           child: ListView(
             children: [
-              const DrawerHeader(child: Text('Dormitory Modules')),
-              ListTile(
-                leading: const Icon(Icons.dashboard),
-                title: const Text('2. Admin Dashboard'),
-                onTap: () {
-                  Navigator.pop(context);
-                  setState(() => _currentIndex = 0);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.people),
-                title: const Text('3. Student Management'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPage(StudentsView(controller: _studentsController));
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.account_tree),
-                title: const Text('4. Department Management'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPage(
-                    DepartmentsView(controller: _departmentsController),
-                  );
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.apartment),
-                title: const Text('5. Dormitory Buildings'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPage(BuildingsView(controller: _buildingsController));
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.meeting_room),
-                title: const Text('6. Room & Bed Management'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPage(RoomsView(controller: _roomsController));
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.bed),
-                title: const Text('7. Room Allocation'),
-                onTap: () {
-                  Navigator.pop(context);
-                  setState(() => _currentIndex = 1);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.how_to_reg),
-                title: const Text('8. Attendance'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPage(
-                    AttendanceDashboardView(
-                      controller: _attendanceLifecycleController,
+              DrawerHeader(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Text('Dormitory Modules',
+                        style: Theme.of(context).textTheme.titleMedium),
+                    const SizedBox(height: 4),
+                    Text(
+                      RolePermissions.label(_role),
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
+                  ],
+                ),
+              ),
+              Obx(
+                () {
+                  final tc = Get.find<ThemeController>();
+                  final dark = tc.mode.value == ThemeMode.dark ||
+                      (tc.mode.value == ThemeMode.system && tc.isDarkEffective);
+                  return SwitchListTile(
+                    title: Text('Dark Mode (${tc.activeThemeName})'),
+                    secondary: Icon(
+                      dark ? Icons.dark_mode : Icons.light_mode,
+                    ),
+                    value: dark,
+                    onChanged: (_) => tc.toggle(),
                   );
                 },
               ),
-              ListTile(
-                leading: const Icon(Icons.event_busy),
-                title: const Text('9. Leave Requests'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPage(LeavesView(controller: _leavesController));
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.fact_check),
-                title: const Text('10. Clearance'),
-                onTap: () {
-                  Navigator.pop(context);
-                  setState(() => _currentIndex = 2);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.build),
-                title: const Text('11. Maintenance'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPage(
-                    MaintenanceView(controller: _maintenanceController),
-                  );
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.campaign),
-                title: const Text('12. Announcements'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPage(
-                    AnnouncementsView(controller: _announcementsController),
-                  );
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.report_problem),
-                title: const Text('13. Complaints'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPage(ComplaintsView(controller: _complaintsController));
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.assessment),
-                title: const Text('14. Reports'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPage(ReportsView(controller: _reportsController));
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.people_alt),
-                title: const Text('15. User Management'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPage(UsersView(controller: _usersController));
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.history),
-                title: const Text('16. Audit Logs'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPage(AuditLogsView(controller: _auditController));
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.notifications_active_outlined),
-                title: const Text('18. Notifications'),
-                onTap: () {
-                  Navigator.pop(context);
-                  if (_notificationsController != null) {
-                    _notificationsController!.loadNotifications();
-                    _openPage(
-                      NotificationsView(controller: _notificationsController!),
-                    );
-                  }
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.settings),
-                title: const Text('17. Settings'),
-
-                onTap: () {
-                  Navigator.pop(context);
-                  setState(() => _currentIndex = 3);
-                },
-              ),
+              // Only modules the signed-in role is authorized to use.
+              Obx(() {
+                final currentRole =
+                    widget.authController.userRole.value.trim().toUpperCase();
+                final entries = _drawerEntriesFor(currentRole);
+                return Column(
+                  children: [
+                    for (final e in entries)
+                      ListTile(
+                        leading: Icon(e.$2),
+                        title: Text(e.$1),
+                        onTap: () {
+                          Navigator.pop(context);
+                          if (e.$3.startsWith('tab:')) {
+                            final key = e.$3.substring(4);
+                            final idx = RolePermissions.bottomTabsFor(currentRole)
+                                .indexOf(key);
+                            setState(() => _currentIndex = idx < 0 ? 0 : idx);
+                          } else if (e.$3.startsWith('module:')) {
+                            _openModule(e.$3.substring(7));
+                          }
+                        },
+                      ),
+                  ],
+                );
+              }),
             ],
           ),
         ),
@@ -588,35 +702,14 @@ class _MainShellState extends State<MainShell> {
           onDestinationSelected: (index) {
             setState(() => _currentIndex = index);
             if (index == 0) {
-              if (!isStudent) _dashboardController.refreshSummary();
-            } else if (!isStudent && index == 3) {
-              _auditController.fetchLogs();
+              _refreshDashboardForRole();
+            } else if (index < tabKeys.length &&
+                tabKeys[index] == 'clearance' &&
+                _auditController != null) {
+              _auditController!.fetchLogs();
             }
           },
-          destinations: [
-            const NavigationDestination(
-              icon: Icon(Icons.dashboard_outlined),
-              selectedIcon: Icon(Icons.dashboard),
-              label: 'Dashboard',
-            ),
-            if (!isStudent)
-              const NavigationDestination(
-                icon: Icon(Icons.bed_outlined),
-                selectedIcon: Icon(Icons.bed),
-                label: 'Allocation',
-              ),
-            if (!isStudent)
-              const NavigationDestination(
-                icon: Icon(Icons.fact_check_outlined),
-                selectedIcon: Icon(Icons.fact_check),
-                label: 'Clearance',
-              ),
-            const NavigationDestination(
-              icon: Icon(Icons.settings_outlined),
-              selectedIcon: Icon(Icons.settings),
-              label: 'Settings',
-            ),
-          ],
+          destinations: destinations.cast<NavigationDestination>(),
         ),
       ),
     );

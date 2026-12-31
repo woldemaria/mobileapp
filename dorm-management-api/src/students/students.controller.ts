@@ -26,12 +26,11 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { RolesGuard } from '../auth/roles.guard.js';
 import { Roles } from '../auth/roles.decorator.js';
 import { StudentsService } from './students.service.js';
+import { StudentsImportService } from './students-import.service.js';
 import { CreateStudentDto } from './dto/create-student.dto.js';
 import { UpdateStudentDto } from './dto/update-student.dto.js';
 import { runSql } from '../prisma/db-queries.js';
 import {
-  parseCsvFile,
-  parseXlsxFile,
   buildCsvBuffer,
   buildXlsxBuffer,
   ImportResult,
@@ -89,7 +88,10 @@ const photoUploadOptions = {
 @Controller('students')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class StudentsController {
-  constructor(private readonly studentsService: StudentsService) {}
+  constructor(
+    private readonly studentsService: StudentsService,
+    private readonly studentsImport: StudentsImportService,
+  ) {}
 
   @Get()
   @Roles('ADMIN', 'SUPERVISOR', 'PROCTOR')
@@ -100,6 +102,10 @@ export class StudentsController {
     @Query('yearOfStudy') yearOfStudy?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @Query('accountStatus') accountStatus?: string,
+    @Query('allocationStatus') allocationStatus?: string,
+    @Query('sortBy') sortBy?: string,
+    @Query('sortDir') sortDir?: string,
   ) {
     if (req.user.role === 'PROCTOR') {
       const parsedPage = page === undefined ? 1 : Number(page);
@@ -122,11 +128,94 @@ export class StudentsController {
       yearOfStudy: yearOfStudy ? Number(yearOfStudy) : undefined,
       page: page ? Number(page) : undefined,
       limit: limit ? Number(limit) : undefined,
+      accountStatus,
+      allocationStatus,
+      sortBy,
+      sortDir,
     });
   }
 
-  @Post()
+  /** Student-management dashboard statistics (admin). */
+  @Get('statistics')
+  @Roles('ADMIN')
+  async statistics() {
+    return this.studentsService.getStatistics();
+  }
+
+  /** Export the student roster (xlsx / csv) — admin/supervisor only. */
+  @Get('export/xlsx')
   @Roles('ADMIN', 'SUPERVISOR')
+  async exportStudentsXlsx(@Res() res: Response) {
+    const rows = await runSql(
+      `SELECT s.student_id, s.full_name, COALESCE(s.email, u.email) AS email,
+              s.phone, d.name AS department, s.faculty, s.year_of_study,
+              s.gender, s.status, s.created_at
+       FROM students s
+       LEFT JOIN departments d ON d.id = s.department_id
+       LEFT JOIN users u ON u.id = s.user_id
+       ORDER BY s.created_at DESC`,
+    );
+    const buffer = await buildXlsxBuffer(
+      'Students',
+      [
+        'student_id',
+        'full_name',
+        'email',
+        'phone',
+        'department',
+        'faculty',
+        'year_of_study',
+        'gender',
+        'status',
+        'created_at',
+      ],
+      rows,
+    );
+    res.set({
+      'Content-Type':
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': 'attachment; filename="students.xlsx"',
+    });
+    res.send(buffer);
+  }
+
+  @Get('export/csv')
+  @Roles('ADMIN', 'SUPERVISOR')
+  async exportStudentsCsv(@Res() res: Response) {
+    const rows = await runSql(
+      `SELECT s.student_id, s.full_name, COALESCE(s.email, u.email) AS email,
+              s.phone, d.name AS department, s.faculty, s.year_of_study,
+              s.gender, s.status, s.created_at
+       FROM students s
+       LEFT JOIN departments d ON d.id = s.department_id
+       LEFT JOIN users u ON u.id = s.user_id
+       ORDER BY s.created_at DESC`,
+    );
+    res.set({
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="students.csv"',
+    });
+    res.send(
+      buildCsvBuffer(
+        [
+          'student_id',
+          'full_name',
+          'email',
+          'phone',
+          'department',
+          'faculty',
+          'year_of_study',
+          'gender',
+          'status',
+          'created_at',
+        ],
+        rows,
+      ),
+    );
+  }
+
+  @Post()
+  @Roles('ADMIN')
   async createStudent(@Body() dto: CreateStudentDto) {
     return this.studentsService.create(dto);
   }
@@ -144,7 +233,7 @@ export class StudentsController {
   }
 
   @Patch(':id')
-  @Roles('ADMIN', 'SUPERVISOR')
+  @Roles('ADMIN')
   async updateStudent(
     @Param('id') id: string,
     @Body() dto: UpdateStudentDto,
@@ -243,6 +332,149 @@ export class StudentsController {
     };
   }
 
+// ------------------------------------------------------------------------
+  // Student bulk import (preview → confirm) with automatic account creation
+  // ------------------------------------------------------------------------
+
+  @Get('import/template/xlsx')
+  @Roles('ADMIN')
+  async downloadImportTemplateXlsx(@Res() res: Response) {
+    const buffer = await this.studentsImport.buildTemplateXlsx();
+    res.set({
+      'Content-Type':
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition':
+        'attachment; filename="student_import_template.xlsx"',
+    });
+    res.send(buffer);
+  }
+
+  @Get('import/template/csv')
+  @Roles('ADMIN')
+  downloadImportTemplateCsv(@Res() res: Response) {
+    const buffer = this.studentsImport.buildTemplateCsv();
+    res.set({
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="student_import_template.csv"',
+    });
+    res.send(buffer);
+  }
+
+  @Post('import/preview/xlsx')
+  @Roles('ADMIN')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }))
+  async previewImportXlsx(
+    @Req() req: { user: { userId: string } },
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    if (!file) throw new BadRequestException('Missing file');
+    return this.studentsImport.preview(
+      file.buffer,
+      'xlsx',
+      req.user.userId,
+      file.originalname,
+    );
+  }
+
+  @Post('import/preview/csv')
+  @Roles('ADMIN')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }))
+  async previewImportCsv(
+    @Req() req: { user: { userId: string } },
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    if (!file) throw new BadRequestException('Missing file');
+    return this.studentsImport.preview(
+      file.buffer,
+      'csv',
+      req.user.userId,
+      file.originalname,
+    );
+  }
+
+  @Post('import/confirm/:batchId')
+  @Roles('ADMIN')
+  async confirmImport(
+    @Req() req: { user: { userId: string } },
+    @Param('batchId') batchId: string,
+    @Body() body?: { excludeRowNumbers?: number[] },
+  ) {
+    return this.studentsImport.confirm(batchId, req.user.userId, {
+      excludeRowNumbers: Array.isArray(body?.excludeRowNumbers)
+        ? body?.excludeRowNumbers?.map((n) => Number(n))
+        : undefined,
+    });
+  }
+
+  @Get('import/batches/:batchId')
+  @Roles('ADMIN', 'SUPERVISOR')
+  async getImportBatch(@Param('batchId') batchId: string) {
+    return this.studentsImport.loadBatch(batchId);
+  }
+
+  @Get('import/batches/:batchId/report/:format')
+  @Roles('ADMIN', 'SUPERVISOR')
+  async downloadImportReport(
+    @Param('batchId') batchId: string,
+    @Param('format') format: string,
+    @Res() res: Response,
+  ) {
+    const batch = await this.studentsImport.loadBatch(batchId);
+    const rows = batch.rows.map((r) => ({
+      row_number: r.rowNumber,
+      student_id: r.studentId,
+      full_name: r.fullName,
+      gender: r.gender,
+      department: r.department,
+      faculty: r.faculty,
+      academic_year: r.academicYear,
+      year_of_study: r.yearOfStudy ?? '',
+      email: r.email,
+      phone: r.phone,
+      validation_status: r.validationStatus,
+      import_status: r.importStatus ?? '',
+      account_status: r.accountStatus ?? '',
+      email_status: r.emailStatus ?? '',
+      email_error: r.emailError ?? '',
+      errors: r.errors.join('; '),
+    }));
+    const headers = [
+      'row_number',
+      'student_id',
+      'full_name',
+      'gender',
+      'department',
+      'faculty',
+      'academic_year',
+      'year_of_study',
+      'email',
+      'phone',
+      'validation_status',
+      'import_status',
+      'account_status',
+      'email_status',
+      'email_error',
+      'errors',
+    ];
+    if (format === 'csv') {
+      res.set({
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="student_import_${batchId}.csv"`,
+      });
+      res.send(buildCsvBuffer(headers, rows));
+      return;
+    }
+    const buffer = await buildXlsxBuffer('Student Import Report', headers, rows);
+    res.set({
+      'Content-Type':
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="student_import_${batchId}.xlsx"`,
+    });
+    res.send(buffer);
+  }
+
+  /** Direct import (legacy contract preserved): validates, imports and returns
+   * a row-level result. Uses the preview+confirm pipeline internally. */
   @Post('import/xlsx')
   @Roles('ADMIN')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }))
@@ -251,7 +483,7 @@ export class StudentsController {
     @UploadedFile() file?: Express.Multer.File,
   ): Promise<ImportResult> {
     if (!file) throw new BadRequestException('Missing file');
-    return this.importStudents(file.buffer, 'xlsx', req.user.userId);
+    return this.importDirect(file.buffer, 'xlsx', req.user.userId);
   }
 
   @Post('import/csv')
@@ -262,199 +494,110 @@ export class StudentsController {
     @UploadedFile() file?: Express.Multer.File,
   ): Promise<ImportResult> {
     if (!file) throw new BadRequestException('Missing file');
-    return this.importStudents(file.buffer, 'csv', req.user.userId);
+    return this.importDirect(file.buffer, 'csv', req.user.userId);
   }
 
-  @Get('export/xlsx')
-  @Roles('ADMIN', 'SUPERVISOR')
-  async exportStudentsXlsx(@Res() res: Response) {
-    const rows = await runSql(
-      `SELECT s.student_id, s.full_name, s.phone, d.name AS department,
-              s.year_of_study, s.gender, s.status, s.created_at
-       FROM students s
-       LEFT JOIN departments d ON d.id = s.department_id
-       ORDER BY s.created_at DESC`,
-    );
-    const buffer = await buildXlsxBuffer('Students', [
-      'student_id', 'full_name', 'phone', 'department',
-      'year_of_study', 'gender', 'status', 'created_at',
-    ], rows);
-    res.set({
-      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'Content-Disposition': 'attachment; filename="students.xlsx"',
-    });
-    res.send(buffer);
-  }
-
-  @Get('export/csv')
-  @Roles('ADMIN', 'SUPERVISOR')
-  async exportStudentsCsv(@Res() res: Response) {
-    const rows = await runSql(
-      `SELECT s.student_id, s.full_name, s.phone, d.name AS department,
-              s.year_of_study, s.gender, s.status, s.created_at
-       FROM students s
-       LEFT JOIN departments d ON d.id = s.department_id
-       ORDER BY s.created_at DESC`,
-    );
-    const buffer = buildCsvBuffer([
-      'student_id', 'full_name', 'phone', 'department',
-      'year_of_study', 'gender', 'status', 'created_at',
-    ], rows);
-    res.set({
-      'Content-Type': 'text/csv; charset=utf-8',
-      'Content-Disposition': 'attachment; filename="students.csv"',
-    });
-    res.send(buffer);
-  }
-
-  private async importStudents(
+  private async importDirect(
     buffer: Buffer,
     format: 'xlsx' | 'csv',
     uploadedById: string,
   ): Promise<ImportResult> {
-    const rows = format === 'xlsx'
-      ? await parseXlsxFile(buffer)
-      : parseCsvFile(buffer);
-
-    const batchId = randomUUID();
-    const results: ImportResult['rows'] = [];
-    let successCount = 0;
-    let failedCount = 0;
-
-    const requiredCols = ['student_id', 'full_name', 'year_of_study'];
-    const first = rows[0];
-    if (!first) {
-      throw new BadRequestException('File contains no data rows');
-    }
-    const missing = requiredCols.filter(
-      (c) => !(c in first) || first[c] == null,
+    const preview = await this.studentsImport.preview(
+      buffer,
+      format,
+      uploadedById,
+      null,
     );
-    if (missing.length > 0) {
-      throw new BadRequestException(
-        `Missing required columns: ${missing.join(', ')}`,
-      );
-    }
-
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const rowNumber = i + 2;
-      try {
-        const studentId = String(row['student_id'] ?? '').trim();
-        const fullName = String(row['full_name'] ?? '').trim();
-        const phone = row['phone'] ? String(row['phone']).trim() : null;
-        const department = row['department']
-          ? String(row['department']).trim()
-          : null;
-        const yearOfStudy = Number(row['year_of_study']);
-        const gender = row['gender'] ? String(row['gender']).trim() : 'MALE';
-        const status = row['status'] ? String(row['status']).trim() : 'ACTIVE';
-
-        if (!studentId || !fullName) {
-          throw new Error('student_id and full_name are required');
-        }
-        if (
-          !Number.isInteger(yearOfStudy) ||
-          yearOfStudy < 1 ||
-          yearOfStudy > 8
-        ) {
-          throw new Error('year_of_study must be an integer between 1 and 8');
-        }
-        if (gender && !['MALE', 'FEMALE'].includes(gender)) {
-          throw new Error("gender must be 'MALE' or 'FEMALE'");
-        }
-
-        await this.requireUniqueStudentId(studentId, rowNumber);
-
-        let departmentId = null;
-        if (department) {
-          const deptRows = await runSql(
-            `SELECT id FROM departments WHERE UPPER(code) = UPPER($1) OR LOWER(name) = LOWER($1) LIMIT 1`,
-            [department],
-          );
-          if (!deptRows[0]) {
-            throw new Error(`Department '${department}' not found`);
-          }
-          departmentId = String(deptRows[0]['id']);
-        }
-
-        let academicYearId = null;
-        const yearRows = await runSql(
-          `SELECT id FROM academic_years WHERE is_current = TRUE ORDER BY start_date DESC LIMIT 1`,
-        );
-        if (yearRows[0]) academicYearId = String(yearRows[0]['id']);
-
-        await runSql(
-          `INSERT INTO students (
-             student_id, full_name, phone, department_id, academic_year_id,
-             year_of_study, gender, status
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-           RETURNING id`,
-          [
-            studentId,
-            fullName,
-            phone,
-            departmentId,
-            academicYearId,
-            yearOfStudy,
-            gender,
-            status,
-          ],
-        );
-
-        results.push({ rowNumber, isSuccess: true, data: { studentId, fullName } });
-        successCount++;
-      } catch (e) {
-        results.push({
-          rowNumber,
-          isSuccess: false,
-          errorMessage: e instanceof Error ? e.message : String(e),
-        });
-        failedCount++;
-      }
-    }
-
-    await runSql(
-      `INSERT INTO audit_logs (user_id, action, entity, entity_id, metadata)
-       VALUES ($1, 'BULK_IMPORT', 'students', $2, $3::jsonb)`,
-      [
-        uploadedById,
-        batchId,
-        JSON.stringify({
-          format,
-          totalRows: rows.length,
-          successCount,
-          failedCount,
-        }),
-      ],
+    const confirmed = await this.studentsImport.confirm(
+      preview.batchId,
+      uploadedById,
     );
-
+    const rows = confirmed.rows.map((r) => ({
+      rowNumber: r.rowNumber,
+      isSuccess: r.importStatus === 'IMPORTED',
+      data: r.importStatus === 'IMPORTED'
+        ? { studentId: r.studentId, fullName: r.fullName }
+        : undefined,
+      errorMessage: r.importStatus === 'IMPORTED'
+        ? undefined
+        : (r.errors.join('; ') ||
+            (r.importStatus === 'SKIPPED'
+              ? 'Skipped (duplicate or excluded)'
+              : 'Import failed')),
+    }));
+    const successCount = confirmed.imported;
+    const failedCount = confirmed.failed + confirmed.skipped;
     return {
-      totalRows: rows.length,
+      totalRows: confirmed.totalRows,
       successCount,
       failedCount,
-      batchId,
+      batchId: confirmed.batchId,
       status:
         failedCount === 0
           ? 'COMPLETED'
           : successCount === 0
             ? 'FAILED'
             : 'PARTIAL',
-      rows: results,
+      rows,
     };
   }
 
-  private async requireUniqueStudentId(
-    studentId: string,
-    rowNumber: number,
-  ): Promise<void> {
-    const rows = await runSql(
-      `SELECT id FROM students WHERE student_id = $1 LIMIT 1`,
-      [studentId],
-    );
-    if (rows.length > 0) {
-      throw new BadRequestException(
-        `Row ${rowNumber}: Duplicate student_id '${studentId}' already exists`,
-      );
+  // ------------------------------------------------------------------------
+  // Account & allocation status management
+  // ------------------------------------------------------------------------
+
+  /** Resend the account activation email for a student (admin). */
+  @Post(':id/account/resend-activation')
+  @Roles('ADMIN')
+  async resendActivation(@Param('id') id: string) {
+    return this.studentsService.resendActivation(id);
+  }
+
+  /** Manually allocate a student to a specific bed (admin / supervisor). */
+  @Post(':id/allocate')
+  @Roles('ADMIN', 'SUPERVISOR')
+  async manualAllocate(
+    @Req() req: { user: { userId: string } },
+    @Param('id') id: string,
+    @Body() body: { bedId?: string; roomId?: string; notes?: string },
+  ) {
+    return this.studentsService.manualAllocate(id, req.user.userId, {
+      bedId: body?.bedId,
+      roomId: body?.roomId,
+      notes: body?.notes,
+    });
+  }
+
+  /** Full allocation/account status for a single student (admin). */
+  @Get(':id/status')
+  @Roles('ADMIN', 'SUPERVISOR', 'PROCTOR')
+  async getStudentStatus(@Param('id') id: string) {
+    return this.studentsService.getStatus(id);
+  }
+
+  /** Downloadable admission reports (xlsx/csv) for the admin dashboard. */
+  @Get('reports/:type/:format')
+  @Roles('ADMIN')
+  async downloadAdmissionReport(
+    @Param('type') type: string,
+    @Param('format') format: string,
+    @Res() res: Response,
+  ) {
+    const { headers, rows } = await this.studentsService.admissionReport(type);
+    if (format === 'csv') {
+      res.set({
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${type}.csv"`,
+      });
+      res.send(buildCsvBuffer(headers, rows));
+      return;
     }
+    const buffer = await buildXlsxBuffer(type, headers, rows);
+    res.set({
+      'Content-Type':
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="${type}.xlsx"`,
+    });
+    res.send(buffer);
   }
 }

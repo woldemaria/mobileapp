@@ -84,6 +84,12 @@ export class LeavesService {
     if (!rows[0]) {
       throw new NotFoundException('Leave request not found');
     }
+    await this.notifyStudent(
+      String(rows[0]['student_id'] ?? ''),
+      status === 'APPROVED' ? 'Leave request approved' : 'Leave request rejected',
+      `Your ${String(rows[0]['leave_type'] ?? 'leave')} request (${String(rows[0]['start_date'] ?? '').slice(0, 10)} → ${String(rows[0]['end_date'] ?? '').slice(0, 10)}) was ${status.toLowerCase()}${reviewNotes ? `: ${reviewNotes}` : ''}`,
+      rows[0],
+    );
     return rows[0];
   }
 
@@ -99,7 +105,33 @@ export class LeavesService {
     if (!rows[0]) {
       throw new NotFoundException('Leave request not found');
     }
+    await this.notifyStudent(
+      String(rows[0]['student_id'] ?? ''),
+      'Leave return recorded',
+      `Your ${String(rows[0]['leave_type'] ?? 'leave')} leave has been marked as returned.`,
+    );
     return rows[0];
+  }
+
+  /** Best-effort in-app notification to the student's user account. */
+  private async notifyStudent(
+    studentRowId: string,
+    title: string,
+    message: string,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    _row?: unknown,
+  ): Promise<void> {
+    if (!studentRowId) return;
+    const rows = await runSql(
+      `SELECT user_id FROM students WHERE id = $1 LIMIT 1`,
+      [studentRowId],
+    );
+    const userId = rows[0]?.['user_id'] as string | null | undefined;
+    if (!userId) return;
+    await runSql(
+      `INSERT INTO notifications (user_id, title, message) VALUES ($1, $2, $3)`,
+      [userId, title, message],
+    );
   }
 
   async overdueReturns() {

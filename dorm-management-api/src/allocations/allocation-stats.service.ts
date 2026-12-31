@@ -10,7 +10,9 @@ export interface AllocationStatistics {
   allocatedStudents: number;
   pendingStudents: number;
   unallocatedStudents: number;
+  studentsAwaitingReassignment: number;
   totalBeds: number;
+  totalCapacity: number;
   availableBeds: number;
   occupiedBeds: number;
   reservedBeds: number;
@@ -74,7 +76,11 @@ export class AllocationStatsService {
       runSql(
         `SELECT COUNT(*)::int AS total,
                 COUNT(*) FILTER (WHERE eligible_for_allocation = TRUE)::int AS eligible,
-                COUNT(*) FILTER (WHERE eligible_for_allocation = FALSE)::int AS ineligible
+                COUNT(*) FILTER (WHERE eligible_for_allocation = FALSE)::int AS ineligible,
+                (SELECT COUNT(DISTINCT tr.student_id)::int FROM transfer_requests tr
+                  WHERE tr.status = 'PENDING')
+                + (SELECT COUNT(DISTINCT a.student_id)::int FROM allocations a
+                    WHERE a.status = 'PENDING') AS awaiting_reassignment
          FROM students`,
       ),
       runSql(
@@ -172,6 +178,9 @@ export class AllocationStatsService {
     const totalStudents = Number(students['total'] ?? 0);
     const eligibleStudents = Number(students['eligible'] ?? 0);
     const ineligibleStudents = Number(students['ineligible'] ?? 0);
+    const studentsAwaitingReassignment = Number(
+      students['awaiting_reassignment'] ?? 0,
+    );
     const allocatedStudents = Number(allocations['active'] ?? 0);
     const pendingStudents = Number(allocations['pending'] ?? 0);
     const unallocatedStudents = Math.max(
@@ -217,7 +226,9 @@ export class AllocationStatsService {
       allocatedStudents,
       pendingStudents,
       unallocatedStudents,
+      studentsAwaitingReassignment,
       totalBeds,
+      totalCapacity: totalBeds,
       availableBeds,
       occupiedBeds,
       reservedBeds,

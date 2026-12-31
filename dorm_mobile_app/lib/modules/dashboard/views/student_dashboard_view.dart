@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+
+import '../controllers/role_dashboard_controller.dart';
 
 class StudentDashboardView extends StatelessWidget {
   final String email;
@@ -11,6 +14,7 @@ class StudentDashboardView extends StatelessWidget {
   final VoidCallback onOpenAttendance;
   final VoidCallback? onOpenMyRoom;
   final VoidCallback? onEditAvatar;
+  final RoleDashboardController? dashboardController;
 
   const StudentDashboardView({
     super.key,
@@ -24,6 +28,7 @@ class StudentDashboardView extends StatelessWidget {
     required this.onOpenAttendance,
     this.onOpenMyRoom,
     this.onEditAvatar,
+    this.dashboardController,
   });
 
   String _initials(String rawEmail) {
@@ -176,6 +181,71 @@ class StudentDashboardView extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 18),
+          if (dashboardController != null)
+            Obx(() {
+              final d = dashboardController!.data.value;
+              if (dashboardController!.isLoading.value && d == null) {
+                return const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              if (d == null || d.kpis.isEmpty) {
+                return const SizedBox.shrink();
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'My Activity',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      for (final k in d.kpis)
+                        Container(
+                          width: 110,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: scheme.outlineVariant),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${k.value}',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleLarge
+                                    ?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                      color: scheme.primary,
+                                    ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                k.label,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                ],
+              );
+            }),
           Text(
             'Services',
             style: Theme.of(context).textTheme.titleSmall?.copyWith(

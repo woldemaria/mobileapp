@@ -12,13 +12,13 @@ import { ReportsService } from './reports.service.js';
 export class ReportsController {
   constructor(private readonly service: ReportsService) {}
 
-  @Roles('ADMIN', 'SUPERVISOR')
+  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR')
   @Get('overview')
   overview() {
     return this.service.overview();
   }
 
-  @Roles('ADMIN', 'SUPERVISOR')
+  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR')
   @Get('export')
   @ApiQuery({ name: 'type', enum: ['attendance', 'clearance', 'maintenance', 'occupancy'] })
   @ApiQuery({ name: 'format', enum: ['pdf', 'xlsx'] })

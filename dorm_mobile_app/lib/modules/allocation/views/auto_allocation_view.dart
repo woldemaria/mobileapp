@@ -24,10 +24,13 @@ class _AutoAllocationViewState extends State<AutoAllocationView> {
     widget.controller.preview.value = null;
     widget.controller.confirmation.value = null;
     widget.controller.previewError.value = null;
+    widget.controller.loadPurposes();
   }
 
   Future<void> _runPreview() async {
-    final result = await widget.controller.previewAllStudents();
+    final result = await widget.controller.previewAllStudents(
+      purpose: widget.controller.selectedPurpose.value,
+    );
     if (!mounted) return;
     if (result == null) {
       Get.snackbar(
@@ -161,6 +164,39 @@ class _AutoAllocationViewState extends State<AutoAllocationView> {
                         style: theme.textTheme.bodySmall,
                       ),
                       const SizedBox(height: 12),
+                      Obx(() {
+                        final purposes = c.allocationPurposes;
+                        if (purposes.isEmpty) return const SizedBox.shrink();
+                        final selected = c.selectedPurpose.value;
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: DropdownButtonFormField<String>(
+                            initialValue: purposes.any(
+                              (p) => p['key']?.toString() == selected,
+                            )
+                                ? selected
+                                : null,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Allocation purpose',
+                              border: OutlineInputBorder(),
+                            ),
+                            items: purposes
+                                .map(
+                                  (p) => DropdownMenuItem<String>(
+                                    value: p['key']?.toString() ?? '',
+                                    child: Text(
+                                      (p['label'] ?? p['key'] ?? '').toString(),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) =>
+                                c.selectedPurpose.value = v,
+                          ),
+                        );
+                      }),
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton.icon(

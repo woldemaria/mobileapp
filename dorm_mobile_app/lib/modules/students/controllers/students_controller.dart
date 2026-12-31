@@ -73,6 +73,9 @@ class StudentsController extends GetxController {
     required String fullName,
     required String department,
     required int yearOfStudy,
+    String email = '',
+    String gender = 'MALE',
+    String? phone,
     String status = 'Active',
     String? currentRoom,
   }) async {
@@ -81,9 +84,10 @@ class StudentsController extends GetxController {
       'fullName': fullName.trim(),
       'department': department.trim(),
       'yearOfStudy': yearOfStudy,
+      'gender': gender.trim().toUpperCase(),
+      if (email.trim().isNotEmpty) 'email': email.trim().toLowerCase(),
+      if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
       'status': status,
-      if (currentRoom != null && currentRoom.trim().isNotEmpty)
-        'currentRoom': currentRoom.trim(),
     };
 
     try {
@@ -91,22 +95,32 @@ class StudentsController extends GetxController {
       await loadStudents();
       return true;
     } on DioException catch (e) {
+      final statusCode = e.response?.statusCode;
+      final body = e.response?.data;
+      final serverMessage = body is Map && body['message'] != null
+          ? body['message'].toString()
+          : null;
+      // Only fall back to the offline queue for network/5xx failures. A 4xx
+      // (e.g. 400 validation, 409 duplicate) is a real failure and must be
+      // surfaced, never masked as "saved locally".
+      if (statusCode != null && statusCode < 500) {
+        error.value = serverMessage ?? (e.message ?? 'Failed to create student');
+        return false;
+      }
       final normalized = _normalizeStudent({
         'student_id': studentId.trim(),
         'full_name': fullName.trim(),
+        'email': email.trim(),
         'department': department.trim(),
         'year_of_study': yearOfStudy,
+        'gender': gender,
         'status': status,
         'current_room': currentRoom?.trim(),
       });
       await _cacheStudents([normalized]);
       students.insert(0, normalized);
       isOfflineCache.value = true;
-
-      final body = e.response?.data;
-      error.value = body is Map && body['message'] != null
-          ? body['message'].toString()
-          : 'Saved locally (API unavailable)';
+      error.value = serverMessage ?? 'Saved locally (API unavailable)';
       return false;
     }
   }

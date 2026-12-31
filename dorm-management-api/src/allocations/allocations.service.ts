@@ -1039,8 +1039,12 @@ export class AllocationsService {
     departmentId?: string;
     gender?: string;
     yearOfStudy?: number;
+    academicYearId?: string;
     status?: string;
     buildingId?: string;
+    floorId?: string;
+    roomId?: string;
+    dormitoryId?: string;
     page?: number;
     limit?: number;
     sortBy?: string;
@@ -1055,7 +1059,7 @@ export class AllocationsService {
     if (query.search?.trim()) {
       params.push(`%${query.search.trim()}%`);
       where.push(
-        `(s.student_id ILIKE $${params.length} OR s.full_name ILIKE $${params.length})`,
+        `(s.student_id ILIKE $${params.length} OR s.full_name ILIKE $${params.length} OR COALESCE(s.email, u.email) ILIKE $${params.length})`,
       );
     }
     if (query.departmentId) {
@@ -1070,8 +1074,24 @@ export class AllocationsService {
       params.push(query.yearOfStudy);
       where.push(`s.year_of_study = $${params.length}`);
     }
+    if (query.academicYearId) {
+      params.push(query.academicYearId);
+      where.push(`s.academic_year_id = $${params.length}::uuid`);
+    }
     if (query.buildingId) {
       params.push(query.buildingId);
+      where.push(`b.id = $${params.length}::uuid`);
+    }
+    if (query.floorId) {
+      params.push(query.floorId);
+      where.push(`f.id = $${params.length}::uuid`);
+    }
+    if (query.roomId) {
+      params.push(query.roomId);
+      where.push(`r.id = $${params.length}::uuid`);
+    }
+    if (query.dormitoryId) {
+      params.push(query.dormitoryId);
       where.push(`b.id = $${params.length}::uuid`);
     }
     if (query.status) {
@@ -1103,6 +1123,7 @@ export class AllocationsService {
     const baseFrom = `
       FROM students s
       LEFT JOIN departments d ON d.id = s.department_id
+      LEFT JOIN users u ON u.id = s.user_id
       LEFT JOIN LATERAL (
         SELECT a1.id, a1.status, a1.allocated_at, a1.bed_id, a1.notes
         FROM allocations a1
@@ -1123,6 +1144,14 @@ export class AllocationsService {
     const dataParams = [...params, limit, offset];
     const items = await runSql(
       `SELECT s.id, s.student_id, s.full_name, s.gender, s.year_of_study,
+              COALESCE(s.email, u.email) AS email, s.phone, s.faculty,
+              s.academic_year_id, ay.name AS academic_year_name,
+              CASE
+                WHEN u.id IS NULL THEN 'NONE'
+                WHEN u.activation_required = TRUE THEN 'PENDING_ACTIVATION'
+                WHEN u.must_change_password = TRUE THEN 'PENDING_PASSWORD_CHANGE'
+                ELSE 'ACTIVE'
+              END AS account_status,
               s.status AS student_status, s.eligible_for_allocation,
               s.eligible_for_allocation_reason, s.accessibility_required,
               s.has_disability, s.special_accommodation, s.is_returning_student,
@@ -1130,8 +1159,10 @@ export class AllocationsService {
               a.id AS allocation_id, a.status AS allocation_status,
               a.allocated_at,
               b.id AS building_id, b.code AS building_code, b.name AS building_name,
+              f.id AS floor_id, f.number AS floor_number,
               r.id AS room_id, r.room_number, bd.id AS bed_id, bd.bed_number
        ${baseFrom}
+       LEFT JOIN academic_years ay ON ay.id = s.academic_year_id
        ${whereClause}
        ORDER BY ${sortColumn} ${sortOrder}, s.id ASC
        LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
@@ -1151,6 +1182,23 @@ export class AllocationsService {
       if (!own[0]) throw new ForbiddenException('Access denied');
     }
     const history = await this.history(student.id, actor);
+    const extraRows = await runSql(
+      `SELECT COALESCE(s.email, u.email) AS email, s.phone, s.faculty,
+              ay.name AS academic_year_name,
+              CASE
+                WHEN u.id IS NULL THEN 'NONE'
+                WHEN u.activation_required = TRUE THEN 'PENDING_ACTIVATION'
+                WHEN u.must_change_password = TRUE THEN 'PENDING_PASSWORD_CHANGE'
+                ELSE 'ACTIVE'
+              END AS account_status,
+              u.activated_at, s.email_status
+       FROM students s
+       LEFT JOIN users u ON u.id = s.user_id
+       LEFT JOIN academic_years ay ON ay.id = s.academic_year_id
+       WHERE s.id = $1 LIMIT 1`,
+      [student.id],
+    );
+    const extra = extraRows[0] ?? {};
     const rows = await runSql(
       `SELECT a.id, a.status, a.allocated_at, a.notes, a.source,
               b.code AS building_code, b.name AS building_name,
@@ -1179,6 +1227,13 @@ export class AllocationsService {
         accessibilityRequired: student.accessibilityRequired,
         specialAccommodation: student.specialAccommodation,
         isReturningStudent: student.isReturningStudent,
+        email: extra['email'] ?? null,
+        phone: extra['phone'] ?? null,
+        faculty: extra['faculty'] ?? null,
+        academicYearName: extra['academic_year_name'] ?? null,
+        accountStatus: extra['account_status'] ?? 'NONE',
+        accountActivatedAt: extra['activated_at'] ?? null,
+        emailStatus: extra['email_status'] ?? null,
       },
       currentAllocation: rows[0] ?? null,
       history: history.allocations,

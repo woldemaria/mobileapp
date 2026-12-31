@@ -5,18 +5,19 @@ import '../../audit/controllers/audit_logs_controller.dart';
 import '../../audit/views/audit_logs_view.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../controllers/settings_controller.dart';
+import 'appearance_settings_card.dart';
 
 class SettingsView extends StatefulWidget {
   final SettingsController controller;
   final AuthController authController;
-  final AuditLogsController auditController;
+  final AuditLogsController? auditController;
   final VoidCallback? onLogout;
 
   const SettingsView({
     super.key,
     required this.controller,
     required this.authController,
-    required this.auditController,
+    this.auditController,
     this.onLogout,
   });
 
@@ -46,6 +47,8 @@ class _SettingsViewState extends State<SettingsView> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          const AppearanceSettingsCard(),
+          const SizedBox(height: 12),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -114,23 +117,24 @@ class _SettingsViewState extends State<SettingsView> {
             ),
           ),
           const SizedBox(height: 12),
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.history),
-              title: const Text('Audit Logs'),
-              subtitle: const Text('Inspect /settings/audit-logs history'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () {
-                widget.auditController.fetchLogs();
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) =>
-                        AuditLogsView(controller: widget.auditController),
-                  ),
-                );
-              },
+          if (widget.auditController != null)
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.history),
+                title: const Text('Audit Logs'),
+                subtitle: const Text('Inspect /settings/audit-logs history'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  widget.auditController!.fetchLogs();
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          AuditLogsView(controller: widget.auditController!),
+                    ),
+                  );
+                },
+              ),
             ),
-          ),
           const SizedBox(height: 20),
           if (widget.onLogout != null)
             OutlinedButton.icon(

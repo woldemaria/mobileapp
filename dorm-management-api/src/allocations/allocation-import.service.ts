@@ -6,6 +6,7 @@ import {
   AllocationPolicyRules,
   BedCandidate,
   StudentCandidate,
+  resolveAllocationPurpose,
 } from './allocation-policy.types.js';
 import {
   AcademicYearInfo,
@@ -314,11 +315,13 @@ export async function buildBulkPreview(
   format: 'xlsx' | 'csv',
   uploadedBy: string,
   sourceFileName?: string,
+  purposeKey?: string,
 ): Promise<BulkPreview> {
   const rows = await parseImportBuffer(buffer, format);
   const parsedRows = mapImportRows(rows);
   const policy = await loadAllocationPolicy();
   const academicYear = await loadCurrentAcademicYear();
+  const purpose = resolveAllocationPurpose(policy, purposeKey);
 
   const beds = await loadBedCandidates();
   const buildings = new Map<string, string>();
@@ -437,6 +440,7 @@ export async function buildBulkPreview(
     beds,
     policy,
     academicYear,
+    purpose,
   });
 
   const decisionByStudentId = new Map<string, AllocationPlanEntry>();

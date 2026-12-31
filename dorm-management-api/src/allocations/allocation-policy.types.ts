@@ -25,10 +25,35 @@ export interface AllocationPolicyRules {
   availableBedsOnly: boolean;
   /** Weighted priority categories (highest first). */
   priorities: AllocationPriorityRule[];
+  /** Configurable allocation purposes and their eligibility rules. */
+  allocationPurposes: AllocationPurposeRule[];
+  /** Default purpose key used when a request does not specify one. */
+  defaultPurpose: string;
   /** Tie-break ordering for candidate beds. */
   ordering: 'BUILDING_CODE_ASC' | 'PRIORITY_DESC';
   /** Whether to fill rooms to capacity before opening another room. */
   packRooms: boolean;
+}
+
+/**
+ * An allocation purpose (category) with its own eligibility rules. The engine
+ * only eligible-matches students whose profile satisfies the purpose.
+ */
+export interface AllocationPurposeRule {
+  key: string;
+  label: string;
+  enabled: boolean;
+  /** 'ANY' = applies to both new and returning; 'ONLY' = returning students only;
+   *  'NEVER' = new students (non-returning) only. */
+  returningStudent: 'ANY' | 'ONLY' | 'NEVER';
+  minYearOfStudy?: number | null;
+  maxYearOfStudy?: number | null;
+  /** When true only students with a special accommodation need match. */
+  requiresSpecialAccommodation?: boolean;
+  /** When true only students with accessibility needs match. */
+  requiresAccessibility?: boolean;
+  /** Free-text description shown in the admin UI. */
+  description?: string;
 }
 
 export interface AllocationPriorityRule {
@@ -178,6 +203,64 @@ export const DEFAULT_ALLOCATION_POLICY: AllocationPolicyRules = {
   ],
   ordering: 'BUILDING_CODE_ASC',
   packRooms: true,
+  defaultPurpose: 'NEW_STUDENT',
+  allocationPurposes: [
+    {
+      key: 'NEW_STUDENT',
+      label: 'New student allocation',
+      enabled: true,
+      returningStudent: 'NEVER',
+      minYearOfStudy: 1,
+      maxYearOfStudy: 2,
+      description:
+        'First-time allocation for new students (non-returning, year 1-2).',
+    },
+    {
+      key: 'RETURNING_STUDENT',
+      label: 'Returning student allocation',
+      enabled: true,
+      returningStudent: 'ONLY',
+      description: 'Allocation for returning students continuing their studies.',
+    },
+    {
+      key: 'SPECIAL_ACCOMMODATION',
+      label: 'Special accommodation allocation',
+      enabled: true,
+      returningStudent: 'ANY',
+      requiresSpecialAccommodation: true,
+      description:
+        'Allocation for students with a special accommodation / accessibility need.',
+    },
+    {
+      key: 'GENERAL',
+      label: 'General allocation (all eligible students)',
+      enabled: true,
+      returningStudent: 'ANY',
+      description:
+        'All eligible unallocated students regardless of category.',
+    },
+  ],
 };
 
 export const POLICY_SETTING_KEY = 'allocation_policy';
+
+/**
+ * Resolve an allocation purpose rule from the policy by key. Falls back to the
+ * policy's defaultPurpose when none is requested. Returns null when no
+ * purposes are configured at all.
+ */
+export function resolveAllocationPurpose(
+  policy: AllocationPolicyRules,
+  requestedKey?: string | null,
+): AllocationPurposeRule | null {
+  const purposes = policy.allocationPurposes ?? [];
+  if (purposes.length === 0) return null;
+  const wanted = String(requestedKey ?? policy.defaultPurpose ?? '')
+    .trim()
+    .toUpperCase();
+  return (
+    purposes.find((p) => p.key.toUpperCase() === wanted) ??
+    purposes.find((p) => p.key.toUpperCase() === policy.defaultPurpose?.toUpperCase()) ??
+    null
+  );
+}

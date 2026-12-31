@@ -426,6 +426,11 @@ Migration order (all verified on a fresh database; every file is idempotent):
 5. `007_allocation_system.sql` — allocation lifecycle, policy, batches, transfers, immutable audit
 6. `008_accommodation_assets.sql` — building/floor/room/bed fields, furniture inventory, maintenance workflow
 7. `009_attendance_lifecycle.sql` — attendance session lifecycle, officers, audit log
+8. `010_offline_sync.sql` — offline sync operation ledger (`sync_operations`)
+9. `011_complaints_workflow.sql` — complaint assignment, progress, feedback workflow
+10. `012_device_tokens.sql` — push-notification device registrations (`device_tokens`)
+11. `013_student_auth_lifecycle.sql` — `users.must_change_password`, `password_reset_otps`, reset-token lifecycle columns
+12. `014_password_reset_tokens.sql` — password reset token table (originally numbered 009; renumbered to avoid colliding with `009_attendance_lifecycle`)
 
 Seed the database (roles, admin user, departments, academic years, buildings/rooms/beds):
 

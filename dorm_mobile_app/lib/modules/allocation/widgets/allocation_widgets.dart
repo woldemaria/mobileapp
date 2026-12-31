@@ -321,3 +321,116 @@ class AllocationInfoRow extends StatelessWidget {
     );
   }
 }
+/// Compact pagination bar for allocation lists.
+class AllocationPaginationBar extends StatelessWidget {
+  final int page;
+  final int totalPages;
+  final int total;
+  final ValueChanged<int> onPage;
+  final bool isLoading;
+
+  const AllocationPaginationBar({
+    super.key,
+    required this.page,
+    required this.totalPages,
+    required this.total,
+    required this.onPage,
+    this.isLoading = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final canPrev = page > 1 && !isLoading;
+    final canNext = page < totalPages && !isLoading;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Page $page of ${totalPages <= 0 ? 1 : totalPages} • $total students',
+              style: theme.textTheme.bodySmall,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Previous page',
+            onPressed: canPrev ? () => onPage(page - 1) : null,
+            icon: const Icon(Icons.chevron_left),
+          ),
+          IconButton(
+            tooltip: 'Next page',
+            onPressed: canNext ? () => onPage(page + 1) : null,
+            icon: const Icon(Icons.chevron_right),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A labelled dropdown used inside filter bars; shows a "All" empty option.
+class AllocationFilterDropdown extends StatelessWidget {
+  final String label;
+  final String? value;
+  final List<DropdownMenuItem<String>> items;
+  final ValueChanged<String?> onChanged;
+
+  const AllocationFilterDropdown({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.items,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 180,
+      child: DropdownButtonFormField<String>(
+        initialValue: value,
+        isExpanded: true,
+        decoration: InputDecoration(
+          labelText: label,
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          border: const OutlineInputBorder(),
+        ),
+        items: [
+          DropdownMenuItem<String>(value: '', child: Text('All $label')),
+          ...items,
+        ],
+        onChanged: onChanged,
+      ),
+    );
+  }
+}
+
+/// Export menu button used on allocation screens (Excel / CSV / PDF).
+class AllocationExportMenu extends StatelessWidget {
+  final bool enabled;
+  final void Function(String format) onExport;
+
+  const AllocationExportMenu({
+    super.key,
+    required this.onExport,
+    this.enabled = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      tooltip: 'Export',
+      enabled: enabled,
+      icon: const Icon(Icons.download_outlined),
+      onSelected: onExport,
+      itemBuilder: (_) => const [
+        PopupMenuItem(value: 'xlsx', child: Text('Export Excel (.xlsx)')),
+        PopupMenuItem(value: 'csv', child: Text('Export CSV (.csv)')),
+        PopupMenuItem(value: 'pdf', child: Text('Export PDF (.pdf)')),
+      ],
+    );
+  }
+}

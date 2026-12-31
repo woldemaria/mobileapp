@@ -22,9 +22,10 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { Roles, UserRole } from '../auth/roles.decorator.js';
 import { RolesGuard } from '../auth/roles.guard.js';
 import { AllocationsService } from './allocations.service.js';
+import { isUuid } from './allocation-utils.js';
+import { AutoAllocateService, AutoAllocateResult, AutoAllocatePreview } from './auto-allocate.service.js';
 import { AllocationStatsService } from './allocation-stats.service.js';
 import { AllocationReportService } from './allocation-report.service.js';
-import { AutoAllocateService } from './auto-allocate.service.js';
 import {
   buildBulkPreview,
   confirmBulkPreview,
@@ -653,7 +654,7 @@ export class AllocationsController {
   }
 
   @Get('stats/dashboard')
-  @Roles('ADMIN', 'SUPERVISOR', 'PROCTOR')
+  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR')
   @ApiQuery({ name: 'academicYearId', required: false })
   async dashboard(
     @Query('academicYearId') academicYearId?: string,
@@ -702,19 +703,36 @@ export class AllocationsController {
   @ApiQuery({ name: 'departmentId', required: false })
   @ApiQuery({ name: 'gender', required: false })
   @ApiQuery({ name: 'yearOfStudy', required: false })
+  @ApiQuery({ name: 'importBatchId', required: false })
+  @ApiQuery({ name: 'purpose', required: false })
   autoAllocatePreviewRoster(
     @Req() req: { user: { userId: string } },
     @Query('academicYearId') academicYearId?: string,
     @Query('departmentId') departmentId?: string,
     @Query('gender') gender?: string,
     @Query('yearOfStudy') yearOfStudy?: string,
+    @Query('importBatchId') importBatchId?: string,
+    @Query('purpose') purpose?: string,
   ) {
     return this.autoAllocate.previewAllRegistered(req.user.userId, {
       academicYearId,
       departmentId,
       gender,
       yearOfStudy: yearOfStudy ? Number(yearOfStudy) : undefined,
+      importBatchId,
+      purpose,
     });
+  }
+
+  /** List the configured allocation purposes (for the admin UI). */
+  @Get('settings/purposes')
+  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR')
+  async listAllocationPurposes() {
+    const policy = await loadAllocationPolicy();
+    return {
+      defaultPurpose: policy.defaultPurpose,
+      purposes: policy.allocationPurposes,
+    };
   }
 
   @Post('auto-allocate/confirm')
@@ -754,10 +772,17 @@ export class AllocationsController {
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }))
   async autoAllocatePreviewXlsx(
     @Req() req: { user: { userId: string } },
+    @Query('purpose') purpose: string | undefined,
     @UploadedFile() file?: Express.Multer.File,
   ) {
     if (!file) throw new BadRequestException('Missing file');
-    return this.autoAllocate.previewAllocation(file.buffer, 'xlsx', req.user.userId, file.originalname);
+    return this.autoAllocate.previewAllocation(
+      file.buffer,
+      'xlsx',
+      req.user.userId,
+      file.originalname,
+      purpose,
+    );
   }
 
   @Post('auto-allocate/preview/csv')
@@ -765,10 +790,17 @@ export class AllocationsController {
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }))
   async autoAllocatePreviewCsv(
     @Req() req: { user: { userId: string } },
+    @Query('purpose') purpose: string | undefined,
     @UploadedFile() file?: Express.Multer.File,
   ) {
     if (!file) throw new BadRequestException('Missing file');
-    return this.autoAllocate.previewAllocation(file.buffer, 'csv', req.user.userId, file.originalname);
+    return this.autoAllocate.previewAllocation(
+      file.buffer,
+      'csv',
+      req.user.userId,
+      file.originalname,
+      purpose,
+    );
   }
 
   @Get('auto-allocate/report/xlsx')
@@ -864,22 +896,46 @@ export class AllocationsController {
     ];
   }
 
-  @Get('reports/:type')
-  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR')
-  reportJson(
-    @Param('type') type: string,
-    @Query() query: Record<string, string>,
-  ) {
-    return this.reporter.reportDataset(type, {
+  private reportFilterFromQuery(query: Record<string, string>): {
+    academicYearId?: string;
+    buildingId?: string;
+    floorId?: string;
+    roomId?: string;
+    departmentId?: string;
+    gender?: string;
+    yearOfStudy?: number;
+    status?: string;
+    from?: string;
+    to?: string;
+  } {
+    const uuidFields = ['academicYearId', 'buildingId', 'floorId', 'roomId', 'departmentId'];
+    for (const field of uuidFields) {
+      const value = query[field];
+      if (value && !isUuid(value)) {
+        throw new BadRequestException(`${field} must be a valid UUID`);
+      }
+    }
+    return {
       academicYearId: query['academicYearId'],
       buildingId: query['buildingId'],
+      floorId: query['floorId'],
+      roomId: query['roomId'],
       departmentId: query['departmentId'],
       gender: query['gender'],
       yearOfStudy: query['yearOfStudy'] ? Number(query['yearOfStudy']) : undefined,
       status: query['status'],
       from: query['from'],
       to: query['to'],
-    });
+    };
+  }
+
+  @Get('reports/:type')
+  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR')
+  reportJson(
+    @Param('type') type: string,
+    @Query() query: Record<string, string>,
+  ) {
+    return this.reporter.reportDataset(type, this.reportFilterFromQuery(query));
   }
 
   @Get('reports/:type/xlsx')
@@ -889,16 +945,10 @@ export class AllocationsController {
     @Query() query: Record<string, string>,
     @Res() res: Response,
   ) {
-    const { buffer, filename } = await this.reporter.renderXlsx(type, {
-      academicYearId: query['academicYearId'],
-      buildingId: query['buildingId'],
-      departmentId: query['departmentId'],
-      gender: query['gender'],
-      yearOfStudy: query['yearOfStudy'] ? Number(query['yearOfStudy']) : undefined,
-      status: query['status'],
-      from: query['from'],
-      to: query['to'],
-    });
+    const { buffer, filename } = await this.reporter.renderXlsx(
+      type,
+      this.reportFilterFromQuery(query),
+    );
     res.set({
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename="${filename}"`,
@@ -913,16 +963,10 @@ export class AllocationsController {
     @Query() query: Record<string, string>,
     @Res() res: Response,
   ) {
-    const { buffer, filename } = await this.reporter.renderCsv(type, {
-      academicYearId: query['academicYearId'],
-      buildingId: query['buildingId'],
-      departmentId: query['departmentId'],
-      gender: query['gender'],
-      yearOfStudy: query['yearOfStudy'] ? Number(query['yearOfStudy']) : undefined,
-      status: query['status'],
-      from: query['from'],
-      to: query['to'],
-    });
+    const { buffer, filename } = await this.reporter.renderCsv(
+      type,
+      this.reportFilterFromQuery(query),
+    );
     res.set({
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="${filename}"`,
@@ -937,16 +981,10 @@ export class AllocationsController {
     @Query() query: Record<string, string>,
     @Res() res: Response,
   ) {
-    const { buffer, filename } = await this.reporter.renderPdf(type, {
-      academicYearId: query['academicYearId'],
-      buildingId: query['buildingId'],
-      departmentId: query['departmentId'],
-      gender: query['gender'],
-      yearOfStudy: query['yearOfStudy'] ? Number(query['yearOfStudy']) : undefined,
-      status: query['status'],
-      from: query['from'],
-      to: query['to'],
-    });
+    const { buffer, filename } = await this.reporter.renderPdf(
+      type,
+      this.reportFilterFromQuery(query),
+    );
     res.set({
       'Content-Type': 'application/pdf',
       'Content-Disposition': `attachment; filename="${filename}"`,
@@ -964,6 +1002,9 @@ export class AllocationsController {
   @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR')
   availableFloors(@Query('buildingId') buildingId: string) {
     if (!buildingId) throw new BadRequestException('buildingId is required');
+    if (!isUuid(buildingId)) {
+      throw new BadRequestException('buildingId must be a valid UUID');
+    }
     return this.service.availableFloors(buildingId);
   }
 
@@ -973,6 +1014,12 @@ export class AllocationsController {
     @Query('buildingId') buildingId?: string,
     @Query('floorId') floorId?: string,
   ) {
+    if (buildingId && !isUuid(buildingId)) {
+      throw new BadRequestException('buildingId must be a valid UUID');
+    }
+    if (floorId && !isUuid(floorId)) {
+      throw new BadRequestException('floorId must be a valid UUID');
+    }
     return this.service.availableRooms(buildingId, floorId);
   }
 
@@ -983,6 +1030,9 @@ export class AllocationsController {
     @Query('includeUnavailable') includeUnavailable?: string,
   ) {
     if (!roomId) throw new BadRequestException('roomId is required');
+    if (!isUuid(roomId)) {
+      throw new BadRequestException('roomId must be a valid UUID');
+    }
     return this.service.availableBeds(roomId, includeUnavailable === 'true');
   }
 
@@ -993,20 +1043,40 @@ export class AllocationsController {
     @Query('departmentId') departmentId?: string,
     @Query('gender') gender?: string,
     @Query('yearOfStudy') yearOfStudy?: string,
+    @Query('academicYearId') academicYearId?: string,
     @Query('status') status?: string,
     @Query('buildingId') buildingId?: string,
+    @Query('floorId') floorId?: string,
+    @Query('roomId') roomId?: string,
+    @Query('dormitoryId') dormitoryId?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('sortBy') sortBy?: string,
     @Query('sortOrder') sortOrder?: string,
   ) {
+    for (const [name, value] of Object.entries({
+      departmentId,
+      academicYearId,
+      buildingId,
+      floorId,
+      roomId,
+      dormitoryId,
+    })) {
+      if (value && !isUuid(value)) {
+        throw new BadRequestException(`${name} must be a valid UUID`);
+      }
+    }
     return this.service.listStudentAllocations({
       search,
       departmentId,
       gender,
       yearOfStudy: yearOfStudy ? Number(yearOfStudy) : undefined,
+      academicYearId,
       status,
       buildingId,
+      floorId,
+      roomId,
+      dormitoryId,
       page: page ? Number(page) : undefined,
       limit: limit ? Number(limit) : undefined,
       sortBy,

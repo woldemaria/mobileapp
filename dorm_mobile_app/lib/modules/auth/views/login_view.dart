@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
+import 'forgot_password_view.dart';
+import 'activate_account_view.dart';
+
 class LoginView extends StatefulWidget {
   const LoginView({
     super.key,
@@ -30,11 +33,15 @@ class _LoginViewState extends State<LoginView> {
   final RxnString _errorMessage = RxnString();
   late final RxString _serverUrl;
 
-  static const Color _brandBlue = Color(0xFF0066CC);
-  static const Color _brandDark = Color(0xFF0D2F6B);
-  static const Color _softBadge = Color(0xFFDCEBFA);
-  static const Color _borderBlue = Color(0xFF1E73D8);
-  static const Color _borderGray = Color(0xFFCBD5E1);
+  // Theme-derived brand colors so the login screen follows the active accent
+  // theme (defaults to the Smart Campus blue palette).
+  ColorScheme get _scheme => Theme.of(context).colorScheme;
+  Color get _brandBlue => _scheme.primary;
+  Color get _brandDark => _scheme.onSurface;
+  Color get _softBadge => _scheme.primaryContainer;
+  Color get _borderBlue => _scheme.primary;
+  Color get _borderGray => _scheme.outline;
+  Color get _mutedText => _scheme.onSurfaceVariant;
 
   dynamic get _controller => widget.authController;
 
@@ -269,9 +276,9 @@ class _LoginViewState extends State<LoginView> {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      const _BrandEmblem(color: _brandBlue),
+                                      _BrandEmblem(color: _brandBlue),
                                       const SizedBox(width: 10),
-                                      const Expanded(
+                                      Expanded(
                                         child: Column(
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
@@ -300,7 +307,7 @@ class _LoginViewState extends State<LoginView> {
                                       IconButton(
                                         tooltip: 'Server URL',
                                         onPressed: _openServerUrlDialog,
-                                        icon: const Icon(
+                                        icon: Icon(
                                           Icons.dns_outlined,
                                           color: _brandDark,
                                         ),
@@ -329,7 +336,7 @@ class _LoginViewState extends State<LoginView> {
                                 key: _formKey,
                                 child: Column(
                                   children: [
-                                    const Text(
+                                    Text(
                                       'Welcome Back!',
                                       style: TextStyle(
                                         fontSize: 26,
@@ -338,19 +345,19 @@ class _LoginViewState extends State<LoginView> {
                                       ),
                                     ),
                                     const SizedBox(height: 4),
-                                    const Text(
+                                    Text(
                                       'Sign in to your account to continue',
                                       style: TextStyle(
                                         fontSize: 13,
-                                        color: Color(0xFF475569),
+                                        color: _mutedText,
                                       ),
                                     ),
                                     const SizedBox(height: 18),
                                     _FloatingField(
-                                      label: 'Email or Username',
+                                      label: 'Email or Student ID',
                                       controller: _emailController,
                                       borderColor: _borderBlue,
-                                      prefix: const Icon(
+                                      prefix: Icon(
                                         Icons.mail,
                                         color: _brandBlue,
                                         size: 20,
@@ -367,7 +374,7 @@ class _LoginViewState extends State<LoginView> {
                                         controller: _passwordController,
                                         borderColor: _borderGray,
                                         obscureText: _obscurePassword.value,
-                                        prefix: const Icon(
+                                        prefix: Icon(
                                           Icons.lock,
                                           color: _brandBlue,
                                           size: 20,
@@ -379,7 +386,7 @@ class _LoginViewState extends State<LoginView> {
                                             _obscurePassword.value
                                                 ? Icons.visibility_off
                                                 : Icons.visibility,
-                                            color: const Color(0xFF64748B),
+                                            color: _mutedText,
                                           ),
                                         ),
                                         validator: (v) =>
@@ -420,10 +427,13 @@ class _LoginViewState extends State<LoginView> {
                                             tapTargetSize: MaterialTapTargetSize
                                                 .shrinkWrap,
                                           ),
-                                          onPressed: () => _showSnack(
-                                            'Password reset is managed by an admin.',
-                                          ),
-                                          child: const Text(
+                                           onPressed: () => Get.to(
+                                             () => ForgotPasswordView(
+                                               initialEmail:
+                                                   _emailController.text.trim(),
+                                             ),
+                                           ),
+                                          child: Text(
                                             'Forgot Password?',
                                             style: TextStyle(
                                               fontSize: 13,
@@ -433,6 +443,24 @@ class _LoginViewState extends State<LoginView> {
                                           ),
                                         ),
                                       ],
+                                    ),
+                                    Center(
+                                      child: TextButton(
+                                        onPressed: () => Get.to(
+                                          () => ActivateAccountView(
+                                            initialIdentifier:
+                                                _emailController.text.trim(),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          'New student? Activate your account',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                            color: _brandBlue,
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                     Obx(() {
                                       final err = _errorMessage.value;
@@ -516,11 +544,11 @@ class _LoginViewState extends State<LoginView> {
                                       );
                                     }),
                                     const SizedBox(height: 16),
-                                    const Text(
+                                    Text(
                                       'Or continue with',
                                       style: TextStyle(
                                         fontSize: 12,
-                                        color: Color(0xFF64748B),
+                                        color: _mutedText,
                                       ),
                                     ),
                                     const SizedBox(height: 12),
@@ -580,7 +608,7 @@ class _LoginViewState extends State<LoginView> {
                                   width: 4,
                                 ),
                               ),
-                              child: const Icon(
+                              child: Icon(
                                 Icons.group,
                                 color: _brandBlue,
                                 size: 34,
@@ -598,7 +626,7 @@ class _LoginViewState extends State<LoginView> {
                         fit: StackFit.expand,
                         children: [
                           CustomPaint(painter: _FooterWavePainter()),
-                          const Column(
+                          Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Row(
@@ -625,7 +653,7 @@ class _LoginViewState extends State<LoginView> {
                                 'Dormitory Management System v1.0.0',
                                 style: TextStyle(
                                   fontSize: 11,
-                                  color: Color(0xFF475569),
+                                  color: _mutedText,
                                 ),
                               ),
                             ],
@@ -703,8 +731,8 @@ class _FloatingField extends StatelessWidget {
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(
-                color: Color(0xFF0066CC),
+              borderSide: BorderSide(
+                color: Theme.of(context).colorScheme.primary,
                 width: 1.8,
               ),
             ),
@@ -729,15 +757,15 @@ class _FloatingField extends StatelessWidget {
           left: 14,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 6),
-            color: Colors.white,
+            color: Theme.of(context).colorScheme.surface,
             child: Text(
               label,
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: borderColor == const Color(0xFF1E73D8)
-                    ? const Color(0xFF0066CC)
-                    : const Color(0xFF334155),
+                    ? Theme.of(context).colorScheme.primary
+                    : Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
           ),
@@ -763,9 +791,9 @@ class _SocialTile extends StatelessWidget {
     return OutlinedButton(
       style: OutlinedButton.styleFrom(
         padding: const EdgeInsets.symmetric(vertical: 11),
-        side: const BorderSide(color: Color(0xFFCBD5E1)),
+        side: BorderSide(color: Theme.of(context).colorScheme.outline),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        foregroundColor: Colors.black87,
+        foregroundColor: Theme.of(context).colorScheme.onSurface,
       ),
       onPressed: onTap,
       child: Row(

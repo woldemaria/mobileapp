@@ -428,6 +428,8 @@ class AllocationPreview {
   final int previewAllocated;
   final int noBedAvailable;
   final List<PreviewRow> rows;
+  final String? purposeKey;
+  final String? purposeLabel;
 
   const AllocationPreview({
     required this.batchId,
@@ -441,11 +443,14 @@ class AllocationPreview {
     required this.previewAllocated,
     required this.noBedAvailable,
     required this.rows,
+    this.purposeKey,
+    this.purposeLabel,
   });
 
   factory AllocationPreview.fromJson(Map<String, dynamic> json) {
     final rawRows = (json['rows'] ?? json['report']) as List? ?? const [];
     final year = json['academicYear'];
+    final purpose = json['purpose'];
     return AllocationPreview(
       batchId: (json['batchId'] ?? '').toString(),
       academicYear: year is Map
@@ -463,6 +468,8 @@ class AllocationPreview {
           _toInt(json['previewAllocated'] ?? json['allocatedStudents']) ?? 0,
       noBedAvailable:
           _toInt(json['noBedAvailable'] ?? json['awaitingAllocation']) ?? 0,
+      purposeKey: purpose is Map ? purpose['key']?.toString() : null,
+      purposeLabel: purpose is Map ? purpose['label']?.toString() : null,
       rows: rawRows
           .whereType<Map>()
           .map((e) => PreviewRow.fromJson(Map<String, dynamic>.from(e)))
@@ -558,6 +565,30 @@ class AllocationManagementController extends GetxController {
   final transferError = RxnString();
 
   final lastRefresh = Rxn<DateTime>();
+
+  // Purpose selector state (GET /allocations/settings/purposes)
+  final allocationPurposes = <Map<String, dynamic>>[].obs;
+  final selectedPurpose = RxnString();
+
+  Future<void> loadPurposes() async {
+    try {
+      final res = await api.dio.get('/allocations/settings/purposes');
+      final data = res.data;
+      if (data is Map) {
+        final list = (data['purposes'] as List? ?? const [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        allocationPurposes.assignAll(list);
+        final def = data['defaultPurpose']?.toString();
+        if (selectedPurpose.value == null && def != null && list.isNotEmpty) {
+          selectedPurpose.value = def;
+        }
+      }
+    } catch (_) {
+      // keep empty
+    }
+  }
 
   Future<void> refreshAll() async {
     await Future.wait([
@@ -777,13 +808,19 @@ class AllocationManagementController extends GetxController {
   }
 
   /// Preview allocation of all registered students from the database roster.
-  Future<AllocationPreview?> previewAllStudents() async {
+  Future<AllocationPreview?> previewAllStudents({String? purpose}) async {
     isPreviewing.value = true;
     previewError.value = null;
     preview.value = null;
     confirmation.value = null;
     try {
-      final res = await api.dio.post('/allocations/auto-allocate/preview');
+      final res = await api.dio.post(
+        '/allocations/auto-allocate/preview',
+        queryParameters: {
+          if (purpose != null && purpose.trim().isNotEmpty)
+            'purpose': purpose.trim(),
+        },
+      );
       final parsed = AllocationPreview.fromJson(
         Map<String, dynamic>.from(res.data as Map),
       );

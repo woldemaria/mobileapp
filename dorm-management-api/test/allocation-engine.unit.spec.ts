@@ -1,11 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_ALLOCATION_POLICY,
+  resolveAllocationPurpose,
   type BedCandidate,
   type StudentCandidate,
 } from '../src/allocations/allocation-policy.types.js';
 import {
   isBedAvailableFor,
+  isStudentEligibleForPurpose,
   runAllocationEngine,
   scoreStudent,
 } from '../src/allocations/allocation-policy.engine.js';
@@ -288,5 +290,64 @@ describe('allocation engine', () => {
     expect(first.entries.map((e) => [e.student.studentId, e.bedId])).toEqual(
       second.entries.map((e) => [e.student.studentId, e.bedId]),
     );
+  });
+});
+
+describe('allocation purposes', () => {
+  const purposeByKey = (key: string) =>
+    resolveAllocationPurpose(DEFAULT_ALLOCATION_POLICY, key);
+
+  it('resolves configured purposes and falls back to defaultPurpose', () => {
+    expect(purposeByKey('NEW_STUDENT')?.key).toBe('NEW_STUDENT');
+    expect(purposeByKey('returning_student')?.key).toBe('RETURNING_STUDENT');
+    expect(resolveAllocationPurpose(DEFAULT_ALLOCATION_POLICY, undefined)?.key).toBe(
+      DEFAULT_ALLOCATION_POLICY.defaultPurpose,
+    );
+  });
+
+  it('NEW_STUDENT matches non-returning year 1-2 students only', () => {
+    const p = purposeByKey('NEW_STUDENT');
+    expect(isStudentEligibleForPurpose(makeStudent({ yearOfStudy: 1 }), p).ok).toBe(true);
+    expect(isStudentEligibleForPurpose(makeStudent({ yearOfStudy: 2 }), p).ok).toBe(true);
+    expect(isStudentEligibleForPurpose(makeStudent({ yearOfStudy: 3 }), p).ok).toBe(false);
+    expect(isStudentEligibleForPurpose(makeStudent({ yearOfStudy: 1, isReturningStudent: true }), p).ok).toBe(false);
+  });
+
+  it('RETURNING_STUDENT matches returning students only', () => {
+    const p = purposeByKey('RETURNING_STUDENT');
+    expect(isStudentEligibleForPurpose(makeStudent({ isReturningStudent: true, yearOfStudy: 4 }), p).ok).toBe(true);
+    expect(isStudentEligibleForPurpose(makeStudent({ isReturningStudent: false }), p).ok).toBe(false);
+  });
+
+  it('SPECIAL_ACCOMMODATION requires a special accommodation need', () => {
+    const p = purposeByKey('SPECIAL_ACCOMMODATION');
+    expect(isStudentEligibleForPurpose(makeStudent({ specialAccommodation: 'Wheelchair' }), p).ok).toBe(true);
+    expect(isStudentEligibleForPurpose(makeStudent({ specialAccommodation: null }), p).ok).toBe(false);
+  });
+
+  it('GENERAL matches any student', () => {
+    const p = purposeByKey('GENERAL');
+    expect(isStudentEligibleForPurpose(makeStudent({ yearOfStudy: 5, isReturningStudent: true }), p).ok).toBe(true);
+  });
+
+  it('engine marks purpose-mismatched students INELIGIBLE with a reason', () => {
+    const students = [
+      makeStudent({ studentId: 'A', yearOfStudy: 1 }),
+      makeStudent({ studentId: 'B', yearOfStudy: 4, isReturningStudent: true }),
+    ];
+    const beds = [makeBed({ id: 'bed-1' }), makeBed({ id: 'bed-2', bedNumber: '2' })];
+    const result = runAllocationEngine({
+      students,
+      beds,
+      policy: DEFAULT_ALLOCATION_POLICY,
+      academicYear: null,
+      purpose: purposeByKey('NEW_STUDENT'),
+    });
+    const a = result.entries.find((e) => e.student.studentId === 'A');
+    const b = result.entries.find((e) => e.student.studentId === 'B');
+    expect(a?.decision).toBe('ALLOCATED');
+    expect(b?.decision).toBe('INELIGIBLE');
+    expect(b?.reason.code).toBe('PURPOSE_MISMATCH');
+    expect(result.allocatedCount).toBe(1);
   });
 });

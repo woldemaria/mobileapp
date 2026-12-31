@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Inject, Injectable, BadRequestException, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { DB_CLIENT } from '../prisma/prisma.module.js';
 import { runSql } from '../prisma/db-queries.js';
 import { CreateBuildingDto } from './dto/create-building.dto.js';
@@ -330,7 +330,19 @@ export class DormitoryService {
     userId: string,
     role: string,
   ) {
-    const status = typeof input === 'string' ? input : input.status;
+    const status = (typeof input === 'string' ? input : input?.status ?? '')
+      .toString()
+      .trim()
+      .toUpperCase();
+    const allowed = ['AVAILABLE', 'OCCUPIED', 'MAINTENANCE', 'RESERVED'];
+    if (!allowed.includes(status)) {
+      throw new BadRequestException(
+        `status must be one of: ${allowed.join(', ')}`,
+      );
+    }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bedId)) {
+      throw new BadRequestException('bedId must be a valid UUID');
+    }
 
     const beds = await runSql(
       `SELECT f.building_id

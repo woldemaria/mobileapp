@@ -33,7 +33,7 @@ export class ComplaintsController {
     });
   }
 
-  @Roles('STUDENT', 'ADMIN', 'SUPERVISOR', 'PROCTOR')
+  @Roles('STUDENT', 'ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR')
   @Get()
   list(@Req() req: { user: { userId?: string; sub?: string; id?: string; role: UserRole } }) {
     const userId = req.user?.userId ?? req.user?.sub ?? req.user?.id;
@@ -46,7 +46,7 @@ export class ComplaintsController {
     return this.service.resolve(id, dto);
   }
 
-  @Roles('ADMIN', 'SUPERVISOR', 'PROCTOR')
+  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR')
   @Get(':id')
   getOne(@Param('id') id: string) {
     return this.service.findOne(id);

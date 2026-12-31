@@ -7,8 +7,10 @@ import { randomUUID } from 'crypto';
 import { runSql } from '../prisma/db-queries.js';
 import {
   AllocationPlanEntry,
+  AllocationPurposeRule,
   DEFAULT_ALLOCATION_POLICY,
   StudentCandidate,
+  resolveAllocationPurpose,
 } from './allocation-policy.types.js';
 import {
   runAllocationEngine,
@@ -118,12 +120,18 @@ export class AutoAllocateService {
     format: 'xlsx' | 'csv',
     uploadedById: string,
     fileName?: string,
+    purposeKey?: string,
   ): Promise<AutoAllocatePreview> {
+    // File-based previews use the requested purpose explicitly; when omitted
+    // the engine falls back to the policy's default purpose only for the
+    // roster flow, so legacy upload behaviour (allocate every eligible row) is
+    // preserved unless the caller selects a purpose.
     const preview = await buildBulkPreview(
       buffer,
       format,
       uploadedById,
       fileName,
+      purposeKey && purposeKey.trim() ? purposeKey.trim() : 'GENERAL',
     );
     return {
       batchId: preview.batchId,
@@ -153,14 +161,37 @@ export class AutoAllocateService {
       gender?: string;
       yearOfStudy?: number;
       studentIds?: string[];
+      importBatchId?: string;
+      purpose?: string;
     } = {},
-  ): Promise<BulkPreview & { policyApplied: string }> {
+  ): Promise<
+    BulkPreview & {
+      policyApplied: string;
+      purpose: { key: string; label: string } | null;
+    }
+  > {
+    let scopedStudentIds = query.studentIds;
+    if (query.importBatchId) {
+      const batchStudents = await runSql(
+        `SELECT id FROM students WHERE import_batch_id = $1::uuid`,
+        [query.importBatchId],
+      );
+      const ids = batchStudents.map((r) => String(r['id']));
+      scopedStudentIds = scopedStudentIds
+        ? scopedStudentIds.filter((id) => ids.includes(id))
+        : ids;
+      if (scopedStudentIds.length === 0) {
+        scopedStudentIds = ['00000000-0000-0000-0000-000000000000'];
+      }
+    }
     const [students, beds, policy, academicYear] = await Promise.all([
       loadStudentCandidates(),
       loadBedCandidates(),
       loadAllocationPolicy(),
       loadCurrentAcademicYear(query.academicYearId),
     ]);
+
+    const purpose = resolveAllocationPurpose(policy, query.purpose);
 
     const filtered = students.filter((student) => {
       if (query.departmentId && student.departmentId !== query.departmentId)
@@ -169,7 +200,7 @@ export class AutoAllocateService {
         return false;
       if (query.yearOfStudy && student.yearOfStudy !== query.yearOfStudy)
         return false;
-      if (query.studentIds?.length && !query.studentIds.includes(student.id))
+      if (scopedStudentIds?.length && !scopedStudentIds.includes(student.id))
         return false;
       return true;
     });
@@ -180,6 +211,8 @@ export class AutoAllocateService {
       policy,
       academicYear,
       uploadedById,
+      undefined,
+      purpose,
     );
   }
 
@@ -190,12 +223,19 @@ export class AutoAllocateService {
     academicYear: Awaited<ReturnType<typeof loadCurrentAcademicYear>>,
     uploadedById: string,
     seed?: Array<Record<string, unknown>>,
-  ): Promise<BulkPreview & { policyApplied: string }> {
+    purpose?: AllocationPurposeRule | null,
+  ): Promise<
+    BulkPreview & {
+      policyApplied: string;
+      purpose: { key: string; label: string } | null;
+    }
+  > {
     const result = runAllocationEngine({
       students,
       beds,
       policy,
       academicYear,
+      purpose,
     });
 
     const rows = result.entries.map((entry, idx) => {
@@ -219,6 +259,10 @@ export class AutoAllocateService {
         building: entry.building,
         room: entry.room,
         bed: entry.bed,
+        // Required by confirmBulkPreview to commit each planned allocation.
+        buildingId: entry.buildingId,
+        roomId: entry.roomId,
+        bedId: entry.bedId,
         priorityScore: entry.priorityScore,
         reason: entry.reason.message,
         error: entry.decision === 'ALLOCATED' ? null : entry.reason.message,
@@ -274,6 +318,7 @@ export class AutoAllocateService {
       rows,
       summary,
       policyApplied: policy.ordering,
+      purpose: purpose ? { key: purpose.key, label: purpose.label } : null,
     };
   }
 
@@ -389,7 +434,9 @@ export class AutoAllocateService {
     return this.reporter.buildBatchReportCsv(result.batchId);
   }
 
-  private mapRow(row: ImportRowResult | Record<string, unknown>): AllocationRowResult {
+  private mapRow(
+    row: ImportRowResult | Record<string, unknown>,
+  ): AllocationRowResult {
     return {
       rowNumber: Number(row['rowNumber'] ?? 0),
       studentId: String(row['studentId'] ?? ''),

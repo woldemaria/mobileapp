@@ -86,7 +86,7 @@ export class AttendanceLifecycleController {
   }
 
   @Get('sessions/:sessionId/close-summary')
-  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR')
+  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR', 'ATTENDANCE_OFFICER')
   @ApiOperation({ summary: 'Preview the attendance summary before closing' })
   closeSummary(@Param('sessionId') sessionId: string, @Req() req: AuthedReq) {
     return this.service.previewCloseSummary(sessionId, req.user);
@@ -156,14 +156,14 @@ export class AttendanceLifecycleController {
   // -------------------------------------------------------------------------
 
   @Get('sessions/:sessionId/details')
-  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR', 'STUDENT')
+  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR', 'ATTENDANCE_OFFICER', 'STUDENT')
   @ApiOperation({ summary: 'Session details, records, officers and audit timeline' })
   details(@Param('sessionId') sessionId: string, @Req() req: AuthedReq) {
     return this.service.getSessionDetails(sessionId, req.user);
   }
 
   @Get('sessions/history')
-  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR', 'STUDENT')
+  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR', 'ATTENDANCE_OFFICER', 'STUDENT')
   @ApiQuery({ name: 'from', required: false })
   @ApiQuery({ name: 'to', required: false })
   @ApiQuery({ name: 'buildingId', required: false })
@@ -190,13 +190,13 @@ export class AttendanceLifecycleController {
   }
 
   @Get('sessions/active')
-  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR')
+  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR', 'ATTENDANCE_OFFICER')
   activeSession(@Req() req: AuthedReq) {
     return this.service.getActiveSession(req.user);
   }
 
   @Get('dashboard')
-  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR')
+  @Roles('ADMIN', 'DIRECTOR', 'SUPERVISOR', 'PROCTOR', 'ATTENDANCE_OFFICER')
   @ApiOperation({ summary: 'Proctor/manager attendance dashboard' })
   dashboard(@Req() req: AuthedReq) {
     return this.service.dashboard(req.user);

@@ -106,6 +106,7 @@ describe('students management', () => {
       body: JSON.stringify({
         studentId: 'STU-E2E-001',
         fullName: 'E2E Student',
+        email: 'e2e-student@dorm.edu',
         department: 'CS',
         yearOfStudy: 2,
         gender: 'MALE',
@@ -116,6 +117,7 @@ describe('students management', () => {
     expect(createRes.status, JSON.stringify(created)).toBe(201);
     expect(created['student_id']).toBe('STU-E2E-001');
     expect(created['department']).toBeTruthy();
+    expect(created['accountCreated']).toBe(true);
     const id = String(created['id']);
 
     // Duplicate rejected
@@ -125,11 +127,25 @@ describe('students management', () => {
       body: JSON.stringify({
         studentId: 'STU-E2E-001',
         fullName: 'Duplicate',
+        email: 'e2e-other@dorm.edu',
         department: 'CS',
         yearOfStudy: 1,
       }),
     });
     expect(dupRes.status).toBe(409);
+    // Duplicate email rejected
+    const dupEmailRes = await fetch(`${base}/students`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        studentId: 'STU-E2E-002',
+        fullName: 'Duplicate Email',
+        email: 'e2e-student@dorm.edu',
+        department: 'CS',
+        yearOfStudy: 1,
+      }),
+    });
+    expect(dupEmailRes.status).toBe(409);
 
     // List with search
     const listRes = await fetch(`${base}/students?search=STU-E2E-001`, {
@@ -287,6 +303,7 @@ describe('students management', () => {
       body: JSON.stringify({
         studentId: 'STU-BLOCK',
         fullName: 'Blocked',
+        email: 'blocked@dorm.edu',
         department: 'CS',
         yearOfStudy: 1,
       }),

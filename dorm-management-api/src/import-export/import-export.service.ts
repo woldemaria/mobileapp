@@ -1,8 +1,17 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
-import * as ExcelJS from 'exceljs';
+import * as ExcelJSNamespace from 'exceljs';
 import { parse } from 'csv-parse/sync';
 import { stringify } from 'csv-stringify/sync';
 import { runSql } from '../prisma/db-queries.js';
+
+/**
+ * The `exceljs` package is CommonJS; under ESM `import * as ExcelJS` exposes
+ * the module as `{ default: module.exports }`, so `ExcelJS.Workbook` is
+ * undefined. Resolve the real constructor either way.
+ */
+export const ExcelJS =
+  ((ExcelJSNamespace as unknown as { default?: typeof ExcelJSNamespace })
+    .default ?? ExcelJSNamespace) as typeof ExcelJSNamespace;
 
 export type ImportResult = {
   totalRows: number;
